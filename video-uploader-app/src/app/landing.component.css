@@ -27,7 +27,42 @@
 }
 
 .brand-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
   margin-bottom: clamp(3rem, 8vw, 6rem);
+}
+
+.auth-nav {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.nav-link {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-primary);
+  text-decoration: none;
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  padding: 0.5rem 0.85rem;
+  cursor: pointer;
+}
+
+.nav-link:hover {
+  border-color: var(--border-strong);
+}
+
+.user-tag {
+  font-family: var(--font-body);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 .brand-mark {
@@ -52,6 +87,60 @@
   font-size: clamp(1rem, 1.3vw, 1.3rem);
   max-width: 65ch;
   margin-bottom: clamp(3rem, 6vw, 5rem);
+}
+
+.ready-banner {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  padding: 1rem 1.25rem;
+  margin: 0 0 clamp(1.5rem, 3vw, 2.5rem);
+  max-width: 720px;
+}
+
+.ready-text {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-weight: 700;
+  font-size: 1.05rem;
+}
+
+.ready-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.ready-btn {
+  background: var(--text-primary);
+  color: var(--bg-primary);
+  border: none;
+  font-family: var(--font-heading);
+  font-weight: 600;
+  padding: 0.55rem 0.95rem;
+  cursor: pointer;
+}
+
+.ready-dismiss {
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 0.5rem 0.75rem;
+  cursor: pointer;
+}
+
+.ready-dismiss:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .role-select {

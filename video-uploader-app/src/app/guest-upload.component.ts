@@ -1,9 +1,20 @@
-import { Component, OnInit, OnDestroy, ChangeDetectorRef, ViewChild, ElementRef } from '@angular/core';
-import { ActivatedRoute } from '@angular/router';
+import {
+  Component,
+  OnInit,
+  OnDestroy,
+  ChangeDetectorRef,
+  ViewChild,
+  ElementRef,
+  inject,
+} from '@angular/core';
+import { ActivatedRoute, Router } from '@angular/router';
 import { HttpClient, HttpEventType, HttpEvent } from '@angular/common/http';
 import { CommonModule } from '@angular/common';
-import { timeout, catchError, switchMap } from 'rxjs/operators';
-import { throwError, Subscription, of } from 'rxjs';
+import { timeout, catchError } from 'rxjs/operators';
+import { throwError, Subscription } from 'rxjs';
+import { AuthService } from './auth/auth.service';
+import { SessionsService } from './sessions/sessions.service';
+import { API_BASE_URL } from './api.config';
 
 @Component({
   selector: 'app-guest-upload',
@@ -15,15 +26,18 @@ import { throwError, Subscription, of } from 'rxjs';
 export class GuestUploadComponent implements OnInit, OnDestroy {
   @ViewChild('fileInput') fileInputRef?: ElementRef<HTMLInputElement>;
 
+  private readonly auth = inject(AuthService);
+  private readonly sessions = inject(SessionsService);
+  private readonly router = inject(Router);
+
   sessionId: string | null = null;
-  isNewSessionMode = false;
   selectedFile: File | null = null;
   uploadState: 'idle' | 'uploading' | 'done' | 'error' = 'idle';
   uploadProgress = 0;
   errorMessage = '';
-  resultingHostLink = '';
   private uploadSub: Subscription | null = null;
-  private readonly apiBaseUrl = 'https://ai-vod-review-backend-1.onrender.com/api';
+  // TEMP: see api.config.ts — switch back to Render before deploying.
+  private readonly apiBaseUrl = API_BASE_URL;
 
   constructor(
     private route: ActivatedRoute,
@@ -35,9 +49,10 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
     const routeSessionId = this.route.snapshot.paramMap.get('sessionId');
     if (routeSessionId) {
       this.sessionId = routeSessionId;
-      this.isNewSessionMode = false;
     } else {
-      this.isNewSessionMode = true;
+      this.errorMessage =
+        'Open the upload link your coach shared (it looks like /upload/<session-id>).';
+      this.uploadState = 'error';
     }
   }
 
@@ -47,61 +62,93 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
   }
 
   upload() {
-    if (!this.selectedFile) return;
+    if (!this.selectedFile || !this.sessionId) return;
+
+    const user = this.auth.user();
+    if (!user) {
+      this.uploadState = 'error';
+      this.errorMessage = 'You must be logged in to upload.';
+      return;
+    }
+
     this.uploadState = 'uploading';
     this.uploadProgress = 0;
+    this.errorMessage = '';
 
-    const sessionId$ = this.sessionId
-      ? of(this.sessionId)
-      : this.http.post<{ session_id: string }>(`${this.apiBaseUrl}/sessions`, {}).pipe(
-          switchMap((res) => {
-            this.sessionId = res.session_id;
-            return of(res.session_id);
-          })
-        );
+    const sessionId = this.sessionId;
+    const formData = new FormData();
+    formData.append('file', this.selectedFile);
 
-    this.uploadSub = sessionId$.pipe(
-      switchMap((sessionId) => {
-        const formData = new FormData();
-        formData.append('file', this.selectedFile as File);
-        return this.http.post(
-          `${this.apiBaseUrl}/sessions/${sessionId}/upload`,
-          formData,
-          { reportProgress: true, observe: 'events' }
-        );
-      }),
-      timeout(120000),
-      catchError((err) => {
-        console.error('Upload failed or timed out', err);
-        return throwError(() => err);
-      })
-    ).subscribe({
-      next: (event: HttpEvent<any>) => {
-        if (event.type === HttpEventType.UploadProgress && event.total) {
-          this.uploadProgress = Math.round((event.loaded / event.total) * 100);
-          this.cdr.markForCheck();
-        } else if (event.type === HttpEventType.Response) {
-          this.uploadState = 'done';
-          this.uploadSub = null;
-          if (this.isNewSessionMode && this.sessionId) {
-            this.resultingHostLink = `${window.location.origin}/host/${this.sessionId}`;
+    this.uploadSub = this.http
+      .post<{ message?: string; filename?: string }>(
+        `${this.apiBaseUrl}/sessions/${sessionId}/upload`,
+        formData,
+        { reportProgress: true, observe: 'events' }
+      )
+      .pipe(
+        timeout(120000),
+        catchError((err) => {
+          console.error('Upload failed or timed out', err);
+          return throwError(() => err);
+        })
+      )
+      .subscribe({
+        next: (event: HttpEvent<{ message?: string; filename?: string }>) => {
+          if (event.type === HttpEventType.UploadProgress && event.total) {
+            this.uploadProgress = Math.round((event.loaded / event.total) * 100);
+            this.cdr.markForCheck();
+          } else if (event.type === HttpEventType.Response) {
+            void this.finishUpload(sessionId, user.id, event.body?.filename);
           }
+        },
+        error: (err) => {
+          this.uploadState = 'error';
+          this.uploadSub = null;
+          this.errorMessage =
+            err.name === 'TimeoutError'
+              ? 'Upload timed out. Check your connection and try again.'
+              : err.status === 410
+                ? 'This session has ended.'
+                : err.status === 404
+                  ? 'Session not found.'
+                  : 'Upload failed. Try again.';
           this.cdr.markForCheck();
-        }
-      },
-      error: (err) => {
-        this.uploadState = 'error';
-        this.uploadSub = null;
-        this.errorMessage = err.name === 'TimeoutError'
-          ? 'Upload timed out. Check your connection and try again.'
-          : err.status === 410
-            ? 'This session has ended.'
-            : err.status === 404
-              ? 'Session not found.'
-              : 'Upload failed. Try again.';
-        this.cdr.markForCheck();
+        },
+      });
+  }
+
+  private async finishUpload(
+    sessionId: string,
+    playerId: string,
+    filename: string | undefined
+  ): Promise<void> {
+    this.uploadSub = null;
+
+    if (!filename) {
+      this.uploadState = 'error';
+      this.errorMessage = 'Upload succeeded but the server did not return a filename.';
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const videoUrl = `${this.apiBaseUrl}/sessions/${sessionId}/video/${filename}`;
+
+    try {
+      const updated = await this.sessions.markUploadComplete({ sessionId, playerId, videoUrl });
+      this.uploadState = 'done';
+      if (updated.session_type === 'solo_recording') {
+        await this.router.navigate(['/session', sessionId, 'solo-waiting']);
+      } else {
+        await this.router.navigate(['/session', sessionId, 'watch']);
       }
-    });
+    } catch (err) {
+      console.error('Failed to update session status', err);
+      this.uploadState = 'error';
+      this.errorMessage =
+        'File uploaded, but updating session status failed. Ask your coach to refresh, or try again.';
+    }
+
+    this.cdr.markForCheck();
   }
 
   cancelUpload() {
@@ -111,10 +158,6 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
     this.uploadProgress = 0;
     this.selectedFile = null;
 
-    // Required: browsers do not fire a 'change' event if the same file is
-    // re-selected, because the input's value is unchanged from the DOM's
-    // perspective. Resetting the native input's value explicitly ensures a
-    // retry (even of the identical file) correctly re-triggers selection.
     if (this.fileInputRef) {
       this.fileInputRef.nativeElement.value = '';
     }

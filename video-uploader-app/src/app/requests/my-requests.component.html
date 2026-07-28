@@ -1,0 +1,37 @@
+<div class="req-shell">
+  <header class="brand-header">
+    <a routerLink="/" class="brand-mark">AI-VOD-REVIEW</a>
+    <a routerLink="/coaches" class="nav-link">Find a Coach</a>
+  </header>
+
+  <h1 class="req-title">My Requests</h1>
+
+  @if (loading()) {
+    <p class="req-status">Loading…</p>
+  } @else if (requests().length === 0) {
+    <p class="req-status">You haven't requested any sessions yet.</p>
+  } @else {
+    <ul class="req-list">
+      @for (req of requests(); track req.id) {
+        <li class="req-row hud-frame">
+          <div class="req-info">
+            <span class="req-coach">{{ req.coach?.display_name || 'Coach' }}</span>
+            <span class="req-meta">
+              {{ req.offer?.title || 'Session' }} —
+              {{ req.offer?.duration_minutes }} min · ${{ req.offer?.price }}
+            </span>
+          </div>
+          <span
+            class="status-badge"
+            [class.is-pending]="req.status === 'pending'"
+            [class.is-accepted]="req.status === 'accepted'"
+            [class.is-declined]="req.status === 'declined'"
+            [class.is-cancelled]="req.status === 'cancelled'"
+          >
+            {{ req.status }}
+          </span>
+        </li>
+      }
+    </ul>
+  }
+</div>

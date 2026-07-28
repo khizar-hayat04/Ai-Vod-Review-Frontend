@@ -1,0 +1,35 @@
+<div class="auth-shell">
+  <header class="brand-header">
+    <a routerLink="/" class="brand-mark">AI-VOD-REVIEW</a>
+  </header>
+
+  <section class="auth-panel hud-frame">
+    <h1 class="auth-title">Log in</h1>
+    <form class="auth-form" (ngSubmit)="submit()">
+      <label>
+        Email
+        <input type="email" name="email" [(ngModel)]="email" autocomplete="email" />
+      </label>
+      <label>
+        Password
+        <input
+          type="password"
+          name="password"
+          [(ngModel)]="password"
+          autocomplete="current-password"
+        />
+      </label>
+
+      @if (error()) {
+        <p class="auth-error">{{ error() }}</p>
+      }
+
+      <div class="auth-actions">
+        <button type="submit" class="btn-primary" [disabled]="submitting()">
+          {{ submitting() ? 'Logging in…' : 'Log in' }}
+        </button>
+      </div>
+    </form>
+    <p class="auth-alt">New here? <a routerLink="/signup">Create an account</a></p>
+  </section>
+</div>

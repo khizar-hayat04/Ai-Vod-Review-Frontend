@@ -1,0 +1,129 @@
+<div class="workspace-shell">
+  <header class="brand-header">
+    <a routerLink="/" class="brand-mark">AI-VOD-REVIEW</a>
+    <nav class="header-nav">
+      <a routerLink="/workspace" class="nav-link">← Workspace</a>
+    </nav>
+  </header>
+
+  @if (loading()) {
+    <p class="status-line">Loading student…</p>
+  } @else if (error()) {
+    <section class="panel hud-frame">
+      <p class="empty-title">Couldn't open student</p>
+      <p class="empty-desc">{{ error() }}</p>
+      <a routerLink="/workspace" class="cta-button">Back to Workspace</a>
+    </section>
+  } @else if (detail(); as d) {
+    <section class="page-hero">
+      <p class="eyebrow">STUDENT</p>
+      <div class="title-row">
+        <span class="avatar" aria-hidden="true">{{ initial(d.displayName) }}</span>
+        <h1>{{ d.displayName }}</h1>
+      </div>
+    </section>
+
+    <section class="stats-row">
+      <article class="stat-card hud-frame">
+        <p class="stat-label">Sessions</p>
+        <p class="stat-value">{{ d.sessionCount }}</p>
+      </article>
+      <article class="stat-card hud-frame">
+        <p class="stat-label">Mistakes flagged</p>
+        <p class="stat-value">{{ d.mistakeCount }}</p>
+      </article>
+    </section>
+
+    <div class="detail-columns">
+      <section class="panel hud-frame sessions-panel">
+        <p class="panel-title">Sessions</p>
+        @if (d.sessions.length === 0) {
+          <p class="panel-desc">No sessions yet.</p>
+        } @else {
+          <ul class="session-list">
+            @for (session of d.sessions; track session.sessionId) {
+              <li class="session-row" [class.is-open]="isExpanded(session.sessionId)">
+                <button
+                  type="button"
+                  class="session-toggle"
+                  (click)="toggleSession(session)"
+                  [attr.aria-expanded]="isExpanded(session.sessionId)"
+                >
+                  <span class="session-toggle-main">
+                    <span class="session-chevron" aria-hidden="true">
+                      {{ isExpanded(session.sessionId) ? '▾' : '▸' }}
+                    </span>
+                    <span class="session-title">{{ sessionTitle(session) }}</span>
+                  </span>
+                  <span class="session-count">{{ mistakeCountLabel(session.mistakes.length) }}</span>
+                </button>
+
+                @if (isExpanded(session.sessionId)) {
+                  <div class="session-mistakes">
+                    @if (session.mistakes.length === 0) {
+                      <p class="panel-desc">No mistakes flagged in this session</p>
+                    } @else {
+                      <ul class="mistake-list">
+                        @for (m of session.mistakes; track m.id) {
+                          <li class="mistake-item">
+                            <p class="mistake-text">
+                              {{ mistakeLabel(m) }}
+                              <span class="mistake-time">— {{ formatVideoTime(m.videoTimestamp) }}</span>
+                            </p>
+                          </li>
+                        }
+                      </ul>
+                    }
+                  </div>
+                }
+              </li>
+            }
+          </ul>
+        }
+      </section>
+
+      <section class="panel hud-frame top-mistakes-panel">
+        <p class="panel-title">Top Mistakes</p>
+        @if (topMistakesLoading()) {
+          <p class="panel-desc">Finding patterns…</p>
+        } @else if (topMistakesError()) {
+          <p class="panel-desc">{{ topMistakesError() }}</p>
+        } @else if (topMistakes().length === 0) {
+          <p class="panel-desc">
+            No repeated mistakes yet — keep tracking sessions to spot patterns.
+          </p>
+        } @else {
+          <ul class="top-mistake-list">
+            @for (group of topMistakes(); track $index; let i = $index) {
+              <li class="top-mistake-row" [class.is-open]="isGroupExpanded(i)">
+                <button
+                  type="button"
+                  class="top-mistake-toggle"
+                  (click)="toggleGroup(i)"
+                  [attr.aria-expanded]="isGroupExpanded(i)"
+                >
+                  <span class="top-mistake-label">{{ group.label }}</span>
+                  <span class="top-mistake-badge">×{{ group.count }}</span>
+                </button>
+                @if (isGroupExpanded(i)) {
+                  <ul class="top-occurrence-list">
+                    @for (occ of group.occurrences; track $index) {
+                      <li class="top-occurrence">
+                        <span class="top-occurrence-text">
+                          Session {{ occ.session_number ?? '?' }} —
+                          {{ occ.text }}
+                          {{ formatVideoTime(occ.timestamp) }}
+                          · {{ formatSessionDate(occ.session_date) }}
+                        </span>
+                      </li>
+                    }
+                  </ul>
+                }
+              </li>
+            }
+          </ul>
+        }
+      </section>
+    </div>
+  }
+</div>

@@ -1,6 +1,16 @@
 <div class="landing-shell">
   <header class="brand-header">
     <span class="brand-mark">AI-VOD-REVIEW</span>
+
+    <nav class="auth-nav">
+      @if (isLoggedIn()) {
+        <span class="user-tag">{{ profile()?.display_name }}</span>
+        <button type="button" class="nav-link" (click)="logout()">Log out</button>
+      } @else {
+        <a routerLink="/login" class="nav-link">Log in</a>
+        <a routerLink="/signup" class="nav-link">Sign up</a>
+      }
+    </nav>
   </header>
 
   <section class="hero">
@@ -11,17 +21,38 @@
     </p>
   </section>
 
-  <section class="role-select">
-    <a routerLink="/host" class="role-card hud-frame">
-      <span class="role-index">01</span>
-      <span class="role-title">HOST</span>
-      <span class="role-desc">Start a session and review incoming footage</span>
-    </a>
+  @if (readyReview(); as ready) {
+    <div class="ready-banner hud-frame" role="status" aria-live="polite">
+      <p class="ready-text">
+        Your recorded review from Coach {{ ready.coach_display_name }} is ready!
+      </p>
+      <div class="ready-actions">
+        <button type="button" class="ready-btn" (click)="openReadyReview()">Open review</button>
+        <button type="button" class="ready-dismiss" (click)="dismissReadyReview()">Dismiss</button>
+      </div>
+    </div>
+  }
 
-    <a routerLink="/guest" class="role-card hud-frame">
-      <span class="role-index">02</span>
-      <span class="role-title">GUEST</span>
-      <span class="role-desc">Upload your gameplay for coach review</span>
-    </a>
+  <section class="role-select">
+    @if (!isLoggedIn() || isCoach()) {
+      <a routerLink="/host" class="role-card hud-frame">
+        <span class="role-index">01</span>
+        <span class="role-title">HOST</span>
+        <span class="role-desc">Start a session and review incoming footage</span>
+      </a>
+      <a routerLink="/workspace" class="role-card hud-frame">
+        <span class="role-index">02</span>
+        <span class="role-title">WORKSPACE</span>
+        <span class="role-desc">Students, private notes, and review history</span>
+      </a>
+    }
+
+    @if (!isLoggedIn() || isPlayer()) {
+      <a routerLink="/guest" class="role-card hud-frame">
+        <span class="role-index">{{ isLoggedIn() && isPlayer() ? '01' : '03' }}</span>
+        <span class="role-title">GUEST</span>
+        <span class="role-desc">Upload your gameplay for coach review</span>
+      </a>
+    }
   </section>
 </div>

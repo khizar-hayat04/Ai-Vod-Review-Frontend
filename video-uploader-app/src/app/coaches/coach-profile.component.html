@@ -1,0 +1,53 @@
+<div class="profile-shell">
+  <header class="brand-header">
+    <a routerLink="/" class="brand-mark">AI-VOD-REVIEW</a>
+    <a routerLink="/coaches" class="nav-link">Back to search</a>
+  </header>
+
+  @if (loading()) {
+    <p class="profile-status">Loading…</p>
+  } @else if (notFound() || !coach()) {
+    <p class="profile-status">Coach not found.</p>
+  } @else {
+    <section class="profile-head">
+      <h1 class="profile-name">{{ coach()?.display_name }}</h1>
+      @if (coach()?.games?.length) {
+        <div class="profile-tags">
+          @for (game of coach()?.games; track game) {
+            <span class="profile-pill">{{ game }}</span>
+          }
+        </div>
+      }
+      <p class="profile-bio">{{ coach()?.bio || 'No bio yet.' }}</p>
+    </section>
+
+    <section class="profile-offers">
+      <h2 class="section-title">Offers</h2>
+      @if (offers().length === 0) {
+        <p class="profile-status">This coach has no offers yet.</p>
+      } @else {
+        <div class="offer-grid">
+          @for (offer of offers(); track offer.id) {
+            <article class="offer-card hud-frame">
+              <span class="offer-title">{{ offer.title || 'Session' }}</span>
+              <span class="offer-meta">{{ offer.duration_minutes }} min · ${{ offer.price }}</span>
+
+              @if (isRequested(offer.id)) {
+                <p class="offer-confirm">Request sent — waiting for the coach to respond.</p>
+              } @else {
+                <button
+                  type="button"
+                  class="btn-primary btn-sm"
+                  [disabled]="sendingOfferId() === offer.id"
+                  (click)="requestSession(offer.id)"
+                >
+                  {{ sendingOfferId() === offer.id ? 'Sending…' : 'Request Session' }}
+                </button>
+              }
+            </article>
+          }
+        </div>
+      }
+    </section>
+  }
+</div>

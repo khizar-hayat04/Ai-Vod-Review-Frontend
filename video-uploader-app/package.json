@@ -28,6 +28,8 @@
     "@angular/forms": "^20.3.0",
     "@angular/platform-browser": "^20.3.0",
     "@angular/router": "^20.3.0",
+    "@daily-co/daily-js": "^0.91.0",
+    "@supabase/supabase-js": "^2.110.7",
     "p5": "^1.9.4",
     "rxjs": "~7.8.0",
     "tslib": "^2.3.0",

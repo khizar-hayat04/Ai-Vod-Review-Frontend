@@ -1,0 +1,382 @@
+<div class="watch-shell">
+  <header class="brand-header">
+    <a routerLink="/" class="brand-mark">AI-VOD-REVIEW</a>
+    <span class="eyebrow">{{ isReviewing() ? 'REVIEW MODE' : 'LIVE WATCH' }}</span>
+  </header>
+
+  @if (loading()) {
+    <p class="status-label">Loading session…</p>
+  } @else if (loadError()) {
+    <section class="state-panel hud-frame">
+      <p class="state-title">Unable to open session</p>
+      <p class="state-desc">{{ loadError() }}</p>
+      <button type="button" class="btn-primary" (click)="goBack()">Back</button>
+    </section>
+  } @else if (session(); as s) {
+    <div class="watch-stage" [class.is-dimmed]="showWaitingOverlay() || isDeclined() || isCompleted()">
+      <div class="watch-layout">
+        <section class="player-column">
+          <div class="video-frame" #videoWrapper>
+            @if (s.video_url) {
+              <div class="video-wrapper">
+                <video
+                  #videoEl
+                  [src]="s.video_url"
+                  [style.transform]="videoTransform"
+                  preload="metadata"
+                  playsinline
+                  [attr.muted]="isReviewing() ? null : true"
+                  (loadedmetadata)="onLoadedMetadata()"
+                  (timeupdate)="onTimeUpdate()"
+                  (play)="onPlay()"
+                  (pause)="onPause()"
+                  (click)="blockVideoInteract($event)"
+                ></video>
+                <canvas #canvasEl class="draw-canvas"></canvas>
+
+                @if (explanationPlaying()) {
+                  <div class="explanation-playing-bar" role="status" aria-live="polite">
+                    <div class="exp-bar-top">
+                      <span class="exp-bar-label">
+                        {{ explanationPaused() ? 'Paused' : 'Playing explanation…' }}
+                      </span>
+                      <div class="exp-bar-actions">
+                        <button
+                          type="button"
+                          class="ctrl-btn skip-btn"
+                          (click)="toggleExplanationPause()"
+                          [attr.aria-label]="explanationPaused() ? 'Resume explanation' : 'Pause explanation'"
+                        >
+                          {{ explanationPaused() ? 'Play' : 'Pause' }}
+                        </button>
+                        <button
+                          type="button"
+                          class="ctrl-btn skip-btn"
+                          (click)="skipExplanationPlayback()"
+                        >
+                          Stop
+                        </button>
+                        <div class="exp-rate-group" role="group" aria-label="Explanation speed">
+                          @for (rate of explanationRates; track rate) {
+                            <button
+                              type="button"
+                              class="ctrl-btn exp-rate-btn"
+                              [class.active]="explanationRate() === rate"
+                              (click)="setExplanationRate(rate)"
+                            >
+                              {{ rate }}x
+                            </button>
+                          }
+                        </div>
+                      </div>
+                    </div>
+                    <div class="exp-progress-row">
+                      <div class="exp-progress-track" aria-hidden="true">
+                        <div
+                          class="exp-progress-fill"
+                          [style.width.%]="explanationProgressPct"
+                        ></div>
+                      </div>
+                      <span class="exp-progress-clock">
+                        {{ formatExplanationClock(explanationElapsedSec) }}
+                        /
+                        {{ formatExplanationClock(explanationTotalSec) }}
+                      </span>
+                    </div>
+                  </div>
+                }
+              </div>
+            } @else {
+              <div class="video-missing">
+                <p class="status-label">No video attached to this session yet.</p>
+              </div>
+            }
+
+            <div class="seek-row" [attr.aria-hidden]="isReviewing() ? null : 'true'">
+              @if (isReviewing()) {
+                <button
+                  type="button"
+                  class="ctrl-btn play-toggle"
+                  (click)="toggleLocalPlay()"
+                  [attr.aria-label]="isPlaying ? 'Pause' : 'Play'"
+                >
+                  {{ isPlaying ? 'Pause' : 'Play' }}
+                </button>
+              }
+              <div class="seek-wrapper">
+                <input
+                  type="range"
+                  class="seek-bar"
+                  [class.is-interactive]="isReviewing()"
+                  min="0"
+                  [max]="duration || 1"
+                  [value]="currentTime"
+                  [disabled]="!isReviewing()"
+                  (input)="onSeekBarInput($event)"
+                />
+                <div
+                  class="loop-segment"
+                  *ngIf="hasLoop"
+                  [style.left.%]="loopSegmentLeft"
+                  [style.width.%]="loopSegmentWidth"
+                ></div>
+                <div class="flag-marks">
+                  <span
+                    *ngFor="let marker of annotations"
+                    class="flag-mark"
+                    [style.left.%]="flagPosition(marker.timestamp)"
+                    [attr.title]="marker.text || marker.category"
+                  >
+                    <svg class="flag-icon" viewBox="0 0 16 20" aria-hidden="true">
+                      <path
+                        [attr.fill]="categoryColor(marker.category)"
+                        d="M2 1h1.5v18H2V1zm1.5 0h9.2l-1.8 3.4 1.8 3.4H3.5V1z"
+                      />
+                    </svg>
+                  </span>
+                  <button
+                    *ngFor="let exp of explanationMarkers"
+                    type="button"
+                    class="explanation-mark"
+                    [style.left.%]="flagPosition(exp.video_timestamp)"
+                    (click)="seekToExplanationMarker(exp, $event)"
+                    (mouseenter)="showExplanationMarkerTooltip($event, exp)"
+                    (mouseleave)="hideExplanationMarkerTooltip()"
+                    (focus)="showExplanationMarkerTooltip($event, exp)"
+                    (blur)="hideExplanationMarkerTooltip()"
+                    [attr.aria-label]="explanationLabel(exp) + ' at ' + formatTime(exp.video_timestamp)"
+                  ></button>
+                </div>
+                <div
+                  *ngIf="explanationMarkerTooltip as tip"
+                  class="exp-marker-tooltip"
+                  role="tooltip"
+                  [style.left.px]="tip.left"
+                  [style.top.px]="tip.top"
+                >{{ tip.text }}</div>
+              </div>
+              <span class="time-label">{{ formatTime(currentTime) }} / {{ formatTime(duration) }}</span>
+            </div>
+          </div>
+
+          <div class="watch-controls">
+            @if (isReviewing()) {
+              <p class="review-hint">
+                Review Mode — scrub freely, click cyan markers to replay coach explanations.
+              </p>
+              <button
+                type="button"
+                class="ctrl-btn leave-btn"
+                (click)="leaveSession()"
+                [disabled]="leavingSession()"
+              >
+                {{ leavingSession() ? 'Leaving…' : 'Leave Session' }}
+              </button>
+              @if (leaveError()) {
+                <p class="voice-error">{{ leaveError() }}</p>
+              }
+            } @else {
+              @if (voice.enabled) {
+                <button
+                  type="button"
+                  class="ctrl-btn"
+                  (click)="onMicToggle()"
+                  [disabled]="!voiceJoined()"
+                  [attr.aria-pressed]="!voiceMicMuted()"
+                  [title]="voiceJoined() ? (voiceMicMuted() ? 'Unmute mic' : 'Mute mic') : 'Connecting voice…'"
+                >
+                  {{ !voiceJoined() ? 'Voice…' : voiceMicMuted() ? 'Mic muted' : 'Mic live' }}
+                </button>
+
+                <label class="mic-volume">
+                  <span class="ctrl-label">Coach vol</span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    [value]="remoteVolume()"
+                    (input)="onMicVolumeInput($event)"
+                    [disabled]="!voiceJoined()"
+                    aria-label="Coach voice volume"
+                  />
+                </label>
+              }
+
+              <button
+                type="button"
+                class="ctrl-btn ask-btn"
+                (click)="onAskQuestion()"
+              >
+                Ask a question
+              </button>
+            }
+          </div>
+          @if (!isReviewing() && voice.enabled && voiceError()) {
+            <p class="voice-error">Voice: {{ voiceError() }}</p>
+          }
+          @if (!isReviewing() && voice.enabled && voice.needsAudioUnlock()) {
+            <p class="voice-error">
+              Browser blocked coach audio.
+              <button type="button" class="ctrl-btn" (click)="unlockVoiceAudio()">
+                Click to enable voice
+              </button>
+            </p>
+          }
+        </section>
+
+        <aside class="notes-panel">
+          <h4>Notes & Flags</h4>
+          <p class="notes-hint">
+            @if (isReviewing()) {
+              Click an entry to jump to that moment.
+            } @else {
+              Read-only — coach notes appear here live.
+            }
+          </p>
+          <div class="filter-chips" role="group" aria-label="Filter annotations">
+            <button
+              type="button"
+              class="filter-chip"
+              [class.active]="annotationFilter === 'all'"
+              (click)="setAnnotationFilter('all', $event)"
+            >
+              All
+            </button>
+            <button
+              type="button"
+              class="filter-chip"
+              [class.active]="annotationFilter === 'mistake'"
+              (click)="setAnnotationFilter('mistake', $event)"
+            >
+              Mistakes
+            </button>
+            <button
+              type="button"
+              class="filter-chip"
+              [class.active]="annotationFilter === 'good_play'"
+              (click)="setAnnotationFilter('good_play', $event)"
+            >
+              Good Plays
+            </button>
+            <button
+              type="button"
+              class="filter-chip"
+              [class.active]="annotationFilter === 'question'"
+              (click)="setAnnotationFilter('question', $event)"
+            >
+              Questions
+            </button>
+          </div>
+          <ul class="item-list">
+            <li
+              *ngFor="let ann of filteredAnnotations"
+              class="annotation-row"
+              [class.annotation-row--seekable]="isReviewing()"
+              [attr.role]="isReviewing() ? 'button' : null"
+              [attr.tabindex]="isReviewing() ? 0 : null"
+              [attr.title]="isReviewing() ? 'Jump to ' + formatTime(ann.timestamp) : null"
+              (click)="onAnnotationClick(ann, $event)"
+              (keydown.enter)="onAnnotationClick(ann, $event)"
+              (keydown.space)="onAnnotationClick(ann, $event)"
+            >
+              <svg class="flag-icon flag-icon--list" viewBox="0 0 16 20" aria-hidden="true">
+                <path
+                  [attr.fill]="categoryColor(ann.category)"
+                  d="M2 1h1.5v18H2V1zm1.5 0h9.2l-1.8 3.4 1.8 3.4H3.5V1z"
+                />
+              </svg>
+              <span class="timestamp">{{ formatTime(ann.timestamp) }}</span>
+              <span class="ann-text">{{ ann.text || 'Flag' }}</span>
+            </li>
+          </ul>
+          <p class="empty-list" *ngIf="annotations.length === 0">No notes yet.</p>
+          <p
+            class="empty-list"
+            *ngIf="annotations.length > 0 && filteredAnnotations.length === 0"
+          >
+            No matching notes.
+          </p>
+
+          <h4 class="explanations-heading">Explanations</h4>
+          <p class="notes-hint">Click to play a coach explanation.</p>
+          <ul class="item-list explanations-list">
+            <li *ngFor="let exp of explanationMarkers">
+              <button
+                type="button"
+                class="explanation-list-btn"
+                (click)="seekToExplanationMarker(exp, $event)"
+              >
+                <span class="exp-dot" aria-hidden="true"></span>
+                <span class="timestamp">{{ formatTime(exp.video_timestamp) }}</span>
+                <span class="ann-text">{{ explanationLabel(exp) }}</span>
+              </button>
+            </li>
+          </ul>
+          <p class="empty-list" *ngIf="explanationMarkers.length === 0">No explanations yet.</p>
+        </aside>
+      </div>
+
+      @if (showWaitingOverlay()) {
+        <div class="status-overlay" role="status" aria-live="polite">
+          <div class="overlay-card hud-frame">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <p class="overlay-title">Waiting for coach to start the session</p>
+            @if (coachMessage()) {
+              <p class="coach-message" role="status">{{ coachMessage() }}</p>
+            } @else {
+              <p class="overlay-desc">Stay on this page — it updates automatically.</p>
+            }
+            <button type="button" class="btn-primary" (click)="unlockPlayback()">
+              Click to join the live session
+            </button>
+            <p class="overlay-desc unlock-hint">
+              One click unlocks playback sync for this browser tab.
+            </p>
+          </div>
+        </div>
+      }
+
+      @if (!showWaitingOverlay() && !isDeclined() && !isCompleted() && !isReviewing() && needsPlaybackUnlock()) {
+        <div class="status-overlay" role="dialog" aria-live="polite">
+          <div class="overlay-card hud-frame">
+            <p class="overlay-title">Ready to watch</p>
+            <p class="overlay-desc">
+              Browsers block autoplay until you interact once. Click below to unlock live playback.
+            </p>
+            @if (playBlockedMessage()) {
+              <p class="play-error">{{ playBlockedMessage() }}</p>
+            }
+            <button type="button" class="btn-primary" (click)="unlockPlayback()">
+              Click to join the live session
+            </button>
+          </div>
+        </div>
+      }
+
+      @if (isDeclined()) {
+        <div class="status-overlay is-declined" role="alert">
+          <div class="overlay-card hud-frame">
+            <p class="overlay-title">Session unavailable</p>
+            <p class="overlay-desc">
+              The coach couldn't start this session — please try uploading again.
+            </p>
+            <button type="button" class="btn-primary" (click)="goBack()">Back to guest</button>
+          </div>
+        </div>
+      }
+
+      @if (isCompleted()) {
+        <div class="status-overlay is-completed" role="alert">
+          <div class="overlay-card hud-frame">
+            <p class="overlay-title">Session Ended</p>
+            <p class="overlay-desc">
+              This review session is complete.
+            </p>
+            <button type="button" class="btn-primary" (click)="goBack()">Back to guest</button>
+          </div>
+        </div>
+      }
+    </div>
+  }
+</div>

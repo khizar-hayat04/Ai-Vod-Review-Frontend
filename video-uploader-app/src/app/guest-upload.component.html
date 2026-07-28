@@ -7,7 +7,7 @@
   </section>
 
   <section class="guest-panel">
-    <ng-container *ngIf="uploadState !== 'done'">
+    <ng-container *ngIf="uploadState !== 'done' && sessionId">
       <div class="upload-row">
         <input #fileInput type="file" accept="video/*"
                (change)="onFileSelected($event)"
@@ -31,21 +31,18 @@
       <p *ngIf="uploadState === 'error'" class="error-message">{{ errorMessage }}</p>
     </ng-container>
 
+    <ng-container *ngIf="!sessionId">
+      <p class="error-message">{{ errorMessage }}</p>
+    </ng-container>
+
     <ng-container *ngIf="uploadState === 'done'">
       <div class="status-row">
         <span class="status-dot is-active"></span>
-        <span class="status-label">Upload complete</span>
+        <span class="status-label">Upload complete — waiting for coach</span>
       </div>
 
-      <div *ngIf="isNewSessionMode" class="host-link-block">
-        <p>Share this link with your coach:</p>
-        <div class="share-block">
-          <input type="text" [value]="resultingHostLink" readonly />
-        </div>
-      </div>
-
-      <p *ngIf="!isNewSessionMode" class="confirmation-text">
-        You may contact the host now.
+      <p class="confirmation-text">
+        Your coach has been notified. You may contact the host now.
       </p>
     </ng-container>
   </section>

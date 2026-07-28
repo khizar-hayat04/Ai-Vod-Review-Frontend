@@ -5,49 +5,255 @@
     <p class="eyebrow">HOST VIEW</p>
     <h1>Collaborative Video Review</h1>
     <p class="subtext">
-      Generate a session link, share it with a guest, and keep this page
-      open while the backend waits for uploads.
+      Start a live session with a player, or record a solo review from a shared
+      upload link or a video on your PC.
     </p>
   </section>
 
   <section class="host-panel">
-    <ng-container *ngIf="!sessionId">
-      <button type="button" class="cta-button" (click)="createSession()">
-        Create Session
-      </button>
-    </ng-container>
+    @if (!sessionId && hostStep() === 'choose-mode') {
+      <div class="mode-grid">
+        <button
+          type="button"
+          class="mode-card hud-frame"
+          (click)="chooseLive()"
+          [disabled]="creating"
+        >
+          <span class="mode-index">01</span>
+          <span class="mode-title">Live Session</span>
+          <span class="mode-desc">
+            Share a link, wait for the player upload, then review together in real time.
+          </span>
+        </button>
+        <button
+          type="button"
+          class="mode-card hud-frame"
+          (click)="chooseRecord()"
+          [disabled]="creating"
+        >
+          <span class="mode-index">02</span>
+          <span class="mode-title">Record Session</span>
+          <span class="mode-desc">
+            Solo async review — get a player upload link, or upload a VOD yourself.
+          </span>
+        </button>
+      </div>
+      <p *ngIf="creating" class="status-hint">Creating session…</p>
+      <p *ngIf="declinedNotice" class="confirm-message">Session cancelled</p>
+      <p *ngIf="errorMessage" class="error-message">{{ errorMessage }}</p>
+    }
 
-    <ng-container *ngIf="sessionId">
-      <div *ngIf="!videoUrl" class="share-block">
-        <label>Share this link</label>
+    @if (!sessionId && hostStep() === 'choose-record-path') {
+      <button type="button" class="back-link" (click)="backToModeChoice()" [disabled]="creating">
+        ← Back
+      </button>
+      <div class="mode-grid">
+        <button
+          type="button"
+          class="mode-card hud-frame"
+          (click)="chooseShareUploadLink()"
+          [disabled]="creating"
+        >
+          <span class="mode-index">A</span>
+          <span class="mode-title">Share upload link</span>
+          <span class="mode-desc">
+            Player uploads via the guest link. You start the solo review when the video is ready.
+          </span>
+        </button>
+        <button
+          type="button"
+          class="mode-card hud-frame"
+          (click)="chooseUploadFromPc()"
+          [disabled]="creating"
+        >
+          <span class="mode-index">B</span>
+          <span class="mode-title">Upload from my PC</span>
+          <span class="mode-desc">
+            Upload a local video now. No player is attached until you share later.
+          </span>
+        </button>
+      </div>
+      <p *ngIf="creating" class="status-hint">Creating session…</p>
+      <p *ngIf="errorMessage" class="error-message">{{ errorMessage }}</p>
+    }
+
+    @if (sessionId && waitingUpload() && isSoloRecording() && soloEntry() === 'coach-upload') {
+      <div class="solo-upload-block">
+        <p class="solo-upload-title">Upload a video from your PC</p>
+        <p class="solo-upload-desc">
+          This solo session has no player yet. After upload you’ll enter the review workspace.
+        </p>
+        <input
+          type="file"
+          accept="video/*"
+          (change)="onSoloFileSelected($event)"
+          [disabled]="uploadingSolo()"
+        />
+        @if (selectedSoloFile) {
+          <p class="file-name">{{ selectedSoloFile.name }}</p>
+        }
+        <button
+          type="button"
+          class="cta-button"
+          (click)="uploadSoloFromPc()"
+          [disabled]="!selectedSoloFile || uploadingSolo()"
+        >
+          {{ uploadingSolo() ? 'Uploading… ' + soloUploadProgress() + '%' : 'Upload & start' }}
+        </button>
+        <div class="share-block solo-share-alt">
+          <label>Or share this upload link with a player instead</label>
+          <input type="text" [value]="shareLink" readonly />
+        </div>
+        <p *ngIf="errorMessage" class="error-message">{{ errorMessage }}</p>
+      </div>
+    }
+
+    @if (
+      sessionId &&
+      waitingUpload() &&
+      (!isSoloRecording() || soloEntry() === 'share' || soloEntry() === null)
+    ) {
+      <div class="share-block">
+        <label>{{ isSoloRecording() ? 'Share this upload link' : 'Share this link' }}</label>
         <input type="text" [value]="shareLink" readonly />
       </div>
 
-      <div *ngIf="!videoUrl" class="waiting-block">
+      <div class="waiting-block">
         <div class="status-row">
           <span class="status-dot is-inactive"></span>
-          <span class="status-label">Waiting for upload</span>
+          <span class="status-label">
+            {{ isSoloRecording() ? 'Waiting for player upload' : 'Waiting for upload' }}
+          </span>
         </div>
         <app-video-skeleton></app-video-skeleton>
       </div>
 
-      <div *ngIf="videoUrl" class="player-block">
-        <app-video-review [videoUrl]="videoUrl"></app-video-review>
+      <p *ngIf="errorMessage" class="error-message">{{ errorMessage }}</p>
+    }
 
-        <div class="session-info-block">
-          <h4>Session info</h4>
-          <div class="session-info-row">
-            <span>Session</span>
-            <span class="mono-value">{{ sessionId }}</span>
+    <ng-container *ngIf="sessionId && awaitingAccept()">
+      <div class="incoming-request hud-frame">
+        <p class="incoming-title">Ready to start reviewing? The player is waiting.</p>
+        <p class="incoming-desc">
+          Start when you're both ready — live voice and sync need you present together.
+        </p>
+
+        <dl class="session-meta">
+          <div class="meta-row">
+            <dt>Player</dt>
+            <dd>{{ playerName() }}</dd>
           </div>
-          <div class="session-info-row">
-            <span>Status</span>
-            <span class="status-row">
-              <span class="status-dot is-active"></span>
-              <span class="status-label">Video ready</span>
-            </span>
+          <div class="meta-row">
+            <dt>Video</dt>
+            <dd>{{ videoDurationLabel() }}</dd>
           </div>
+          <div class="meta-row">
+            <dt>Uploaded</dt>
+            <dd>{{ uploadedLabel() }}</dd>
+          </div>
+          <div class="meta-row">
+            <dt>Waiting</dt>
+            <dd>{{ waitingLabel() }}</dd>
+          </div>
+          <div class="meta-row presence-row">
+            <dt>Presence</dt>
+            <dd>
+              <span
+                class="status-dot"
+                [class.is-online]="playerOnline()"
+                [class.is-inactive]="!playerOnline()"
+                aria-hidden="true"
+              ></span>
+              <span>{{ playerOnline() ? 'Player is online' : 'Player may have left' }}</span>
+            </dd>
+          </div>
+        </dl>
+
+        @if (session()?.video_url; as videoUrl) {
+          <video
+            class="incoming-preview"
+            [src]="videoUrl"
+            muted
+            playsinline
+            preload="metadata"
+            (loadedmetadata)="onPreviewMetadata($event)"
+          ></video>
+        }
+
+        <div class="quick-message-block">
+          <p class="quick-label">Quick message to player</p>
+          <div class="quick-actions">
+            @for (preset of quickMessages; track preset.id) {
+              <button
+                type="button"
+                class="quick-btn"
+                (click)="sendQuickMessage(preset.id)"
+                [disabled]="sendingQuickMessage() || deciding"
+              >
+                {{ preset.label }}
+              </button>
+            }
+          </div>
+          @if (lastQuickMessage()) {
+            <p class="quick-sent">Sent: {{ lastQuickMessage() }}</p>
+          }
         </div>
+
+        @if (!showCancelForm()) {
+          <div class="incoming-actions">
+            <button
+              type="button"
+              class="cta-button"
+              (click)="acceptSession()"
+              [disabled]="deciding"
+            >
+              {{ deciding ? 'Working…' : 'Start Session' }}
+            </button>
+            <button
+              type="button"
+              class="cta-button cta-button--ghost"
+              (click)="requestCancel()"
+              [disabled]="deciding"
+            >
+              Cancel
+            </button>
+          </div>
+        } @else {
+          <div class="cancel-form" role="group" aria-labelledby="cancel-reason-label">
+            <label id="cancel-reason-label" class="cancel-label" for="cancel-reason">
+              Reason for cancelling (required)
+            </label>
+            <textarea
+              id="cancel-reason"
+              class="cancel-textarea"
+              rows="3"
+              [value]="cancelReason()"
+              (input)="onCancelReasonInput($event)"
+              placeholder="e.g. Need to reschedule, wrong VOD, etc."
+              [disabled]="deciding"
+            ></textarea>
+            <div class="incoming-actions">
+              <button
+                type="button"
+                class="cta-button cta-button--ghost"
+                (click)="confirmCancel()"
+                [disabled]="deciding || !cancelReason().trim()"
+              >
+                {{ deciding ? 'Cancelling…' : 'Confirm cancel' }}
+              </button>
+              <button
+                type="button"
+                class="cta-button cta-button--ghost"
+                (click)="abortCancel()"
+                [disabled]="deciding"
+              >
+                Back
+              </button>
+            </div>
+          </div>
+        }
+
+        <p *ngIf="errorMessage" class="error-message">{{ errorMessage }}</p>
       </div>
     </ng-container>
   </section>

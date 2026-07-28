@@ -1,0 +1,50 @@
+<div class="coaches-shell">
+  <header class="brand-header">
+    <a routerLink="/" class="brand-mark">AI-VOD-REVIEW</a>
+  </header>
+
+  <section class="coaches-head">
+    <h1 class="coaches-title">Find a Coach</h1>
+    <label class="search-field">
+      <span class="search-label">Search Coaches (e.g. Valorant or coach name)</span>
+      <input
+        type="text"
+        name="query"
+        [ngModel]="query"
+        (ngModelChange)="onQueryChange($event)"
+        placeholder="Type a game, field, or coach name…"
+        autocomplete="off"
+      />
+    </label>
+
+    <p class="coaches-count">
+      @if (hasQuery()) {
+        {{ results().length }} / {{ total() ?? 0 }} coaches
+      } @else {
+        {{ total() ?? 0 }} coaches available
+      }
+    </p>
+  </section>
+
+  @if (hasQuery()) {
+    @if (loading()) {
+      <p class="coaches-status">Searching…</p>
+    } @else if (results().length === 0) {
+      <p class="coaches-status">No coaches found for "{{ lastQuery() }}".</p>
+    } @else {
+      <div class="coach-grid">
+        @for (coach of results(); track coach.id) {
+          <a class="coach-card hud-frame" [routerLink]="['/coaches', coach.id]">
+            <span class="coach-status">{{ coach.coach_status }}</span>
+            <h2 class="coach-name">{{ coach.display_name }}</h2>
+            <div class="coach-tags">
+              @for (game of coach.games; track game) {
+                <span class="coach-pill">{{ game }}</span>
+              }
+            </div>
+          </a>
+        }
+      </div>
+    }
+  }
+</div>

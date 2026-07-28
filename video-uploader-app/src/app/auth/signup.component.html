@@ -1,0 +1,67 @@
+<div class="auth-shell">
+  <header class="brand-header">
+    <a routerLink="/" class="brand-mark">AI-VOD-REVIEW</a>
+  </header>
+
+  @if (!selectedRole()) {
+    <h1 class="auth-title">Sign up</h1>
+    <p class="auth-desc">Choose how you'll use the app.</p>
+
+    <section class="role-select">
+      <button type="button" class="role-card hud-frame" (click)="chooseRole('coach')">
+        <span class="role-index">01</span>
+        <span class="role-title">COACH</span>
+        <span class="role-desc">Host review sessions and guide players</span>
+      </button>
+
+      <button type="button" class="role-card hud-frame" (click)="chooseRole('player')">
+        <span class="role-index">02</span>
+        <span class="role-title">PLAYER</span>
+        <span class="role-desc">Upload gameplay and get coached</span>
+      </button>
+    </section>
+
+    <p class="auth-alt">Already have an account? <a routerLink="/login">Log in</a></p>
+  } @else {
+    <section class="auth-panel hud-frame">
+      <h1 class="auth-title">Sign up</h1>
+      <p class="auth-desc">
+        Creating a {{ selectedRole() === 'coach' ? 'Coach' : 'Player' }} account.
+      </p>
+
+      <form class="auth-form" (ngSubmit)="submit()">
+        <label>
+          Display Name
+          <input type="text" name="displayName" [(ngModel)]="displayName" autocomplete="nickname" />
+        </label>
+        <label>
+          Email
+          <input type="email" name="email" [(ngModel)]="email" autocomplete="email" />
+        </label>
+        <label>
+          Password
+          <input
+            type="password"
+            name="password"
+            [(ngModel)]="password"
+            autocomplete="new-password"
+          />
+        </label>
+
+        @if (error()) {
+          <p class="auth-error">{{ error() }}</p>
+        }
+
+        <div class="auth-actions">
+          <button type="button" class="btn-ghost" (click)="backToRole()" [disabled]="submitting()">
+            Back
+          </button>
+          <button type="submit" class="btn-primary" [disabled]="submitting()">
+            {{ submitting() ? 'Creating…' : 'Create account' }}
+          </button>
+        </div>
+      </form>
+      <p class="auth-alt">Already have an account? <a routerLink="/login">Log in</a></p>
+    </section>
+  }
+</div>

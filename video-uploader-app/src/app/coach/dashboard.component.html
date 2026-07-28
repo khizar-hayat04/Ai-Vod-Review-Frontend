@@ -1,0 +1,160 @@
+<div class="dash-shell">
+  <header class="brand-header">
+    <a routerLink="/" class="brand-mark">AI-VOD-REVIEW</a>
+    <button type="button" class="nav-link" (click)="logout()">Log out</button>
+  </header>
+
+  <section class="dash-head">
+    <div class="dash-title-row">
+      <h1 class="dash-title">{{ profile()?.display_name }}</h1>
+      <span
+        class="status-badge"
+        [class.is-approved]="isApproved()"
+        [class.is-pending]="isPending()"
+        [class.is-rejected]="isRejected()"
+      >
+        {{ coachStatus() }}
+      </span>
+    </div>
+
+    @if (isPending()) {
+      <div class="banner banner-pending">
+        <strong>Pending Approval</strong>
+        <span>You'll be able to start sessions once approved.</span>
+      </div>
+    } @else if (isRejected()) {
+      <div class="banner banner-rejected">
+        <strong>Application not approved</strong>
+        <span>Your coach application was not approved, so hosting is unavailable.</span>
+      </div>
+    }
+  </section>
+
+  <section class="dash-panel hud-frame">
+    <div class="dash-field">
+      <span class="dash-label">Games / Fields</span>
+      @if (profile()?.games?.length) {
+        <div class="dash-tags">
+          @for (game of profile()?.games; track game) {
+            <span class="dash-pill">{{ game }}</span>
+          }
+        </div>
+      } @else {
+        <span class="dash-empty">None listed</span>
+      }
+    </div>
+
+    <div class="dash-field">
+      <span class="dash-label">Discord ID</span>
+      <span class="dash-value">{{ profile()?.discord_id || 'Not provided' }}</span>
+    </div>
+
+    <div class="dash-field">
+      <span class="dash-label">Bio</span>
+      <span class="dash-value">{{ profile()?.bio || 'No bio yet' }}</span>
+    </div>
+  </section>
+
+  <section class="dash-actions">
+    @if (isApproved()) {
+      <a routerLink="/host" class="btn-primary">Host a session</a>
+    } @else {
+      <span class="dash-note">
+        {{
+          isRejected()
+            ? 'Hosting is unavailable for rejected applications.'
+            : "You'll be able to start sessions once approved."
+        }}
+      </span>
+    }
+  </section>
+
+  @if (isApproved()) {
+    <section class="dash-section">
+      <h2 class="section-title">My Offers</h2>
+
+      @if (offers().length === 0) {
+        <p class="dash-note">No offers yet. Add one below.</p>
+      } @else {
+        <ul class="offer-list">
+          @for (offer of offers(); track offer.id) {
+            <li class="offer-row hud-frame">
+              <div class="offer-info">
+                <span class="offer-title">{{ offer.title || 'Session' }}</span>
+                <span class="offer-meta">{{ offer.duration_minutes }} min · ${{ offer.price }}</span>
+              </div>
+              <button type="button" class="btn-ghost btn-sm" (click)="deleteOffer(offer.id)">
+                Delete
+              </button>
+            </li>
+          }
+        </ul>
+      }
+
+      <form class="offer-form hud-frame" (ngSubmit)="addOffer()">
+        <div class="offer-form-fields">
+          <label>
+            Title <span class="field-optional">(optional)</span>
+            <input type="text" name="newTitle" [(ngModel)]="newTitle" placeholder="e.g. VOD review" />
+          </label>
+          <label>
+            Duration (min)
+            <input type="number" name="newDuration" [(ngModel)]="newDuration" min="1" placeholder="30" />
+          </label>
+          <label>
+            Price ($)
+            <input type="number" name="newPrice" [(ngModel)]="newPrice" min="0" placeholder="5" />
+          </label>
+        </div>
+
+        @if (offerError()) {
+          <p class="dash-error">{{ offerError() }}</p>
+        }
+
+        <button type="submit" class="btn-primary btn-sm" [disabled]="savingOffer()">
+          {{ savingOffer() ? 'Saving…' : 'Add offer' }}
+        </button>
+      </form>
+    </section>
+
+    <section class="dash-section">
+      <h2 class="section-title">Session Requests</h2>
+
+      @if (requests().length === 0) {
+        <p class="dash-note">No pending requests.</p>
+      } @else {
+        <ul class="request-list">
+          @for (req of requests(); track req.id) {
+            <li class="request-row hud-frame">
+              <div class="request-info">
+                <span class="request-player">{{ req.player?.display_name || 'A player' }}</span>
+                <span class="request-meta">
+                  {{ req.offer?.title || 'Session' }} —
+                  {{ req.offer?.duration_minutes }} min · ${{ req.offer?.price }}
+                </span>
+              </div>
+              <div class="request-actions">
+                <button
+                  type="button"
+                  class="btn-primary btn-sm"
+                  [disabled]="respondingId() === req.id"
+                  (click)="respond(req.id, 'accepted')"
+                >
+                  Accept
+                </button>
+                <button
+                  type="button"
+                  class="btn-ghost btn-sm"
+                  [disabled]="respondingId() === req.id"
+                  (click)="respond(req.id, 'declined')"
+                >
+                  Decline
+                </button>
+              </div>
+            </li>
+          }
+        </ul>
+      }
+    </section>
+  }
+</div>

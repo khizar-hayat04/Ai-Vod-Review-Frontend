@@ -1,0 +1,26 @@
+<div class="solo-waiting-shell">
+  <header class="brand-header">
+    <a routerLink="/" class="brand-mark">AI-VOD-REVIEW</a>
+    <span class="eyebrow">SOLO REVIEW</span>
+  </header>
+
+  @if (loading()) {
+    <p class="status-label">Loading…</p>
+  } @else if (error()) {
+    <section class="state-panel hud-frame">
+      <p class="state-title">Unable to open waiting room</p>
+      <p class="state-desc">{{ error() }}</p>
+      <a routerLink="/guest" class="btn-primary">Back</a>
+    </section>
+  } @else {
+    <div class="status-overlay" role="status" aria-live="polite">
+      <div class="overlay-card hud-frame">
+        <span class="pulse-dot" aria-hidden="true"></span>
+        <p class="overlay-title">
+          The coach is still reviewing your gameplay — you'll be notified when it's ready.
+        </p>
+        <p class="overlay-desc">Stay on this page — it updates automatically.</p>
+      </div>
+    </div>
+  }
+</div>
