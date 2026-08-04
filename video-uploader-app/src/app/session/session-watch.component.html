@@ -1,8 +1,14 @@
 <div class="watch-shell">
-  <header class="brand-header">
-    <a routerLink="/" class="brand-mark">AI-VOD-REVIEW</a>
-    <span class="eyebrow">{{ isReviewing() ? 'REVIEW MODE' : 'LIVE WATCH' }}</span>
-  </header>
+  <app-header />
+  <p class="session-mode-label">{{
+    isReviewing() ? 'REVIEW MODE' : isStreamReview() ? 'STREAM REVIEW' : 'LIVE WATCH'
+  }}</p>
+
+  @if (timerActive() && !isReviewing()) {
+    <p class="session-timer" aria-live="polite">
+      Session time · {{ formatElapsed(elapsedSec()) }}
+    </p>
+  }
 
   @if (loading()) {
     <p class="status-label">Loading session…</p>
@@ -13,7 +19,63 @@
       <button type="button" class="btn-primary" (click)="goBack()">Back</button>
     </section>
   } @else if (session(); as s) {
-    <div class="watch-stage" [class.is-dimmed]="showWaitingOverlay() || isDeclined() || isCompleted()">
+    @if (isStreamReview() && !isReviewing() && !isDeclined()) {
+      <div class="stream-review-watch">
+        <div class="stream-review-chrome">
+          <div class="presence-row">
+            <span
+              class="status-dot"
+              [class.is-online]="otherPartyOnline()"
+              [class.is-inactive]="!otherPartyOnline()"
+              aria-hidden="true"
+            ></span>
+            <span class="status-label">
+              {{ otherPartyOnline() ? 'Coach is online' : 'Waiting for coach…' }}
+            </span>
+          </div>
+          <div class="watch-controls stream-voice-controls">
+            @if (voice.enabled) {
+              <button
+                type="button"
+                class="ctrl-btn"
+                (click)="onMicToggle()"
+                [disabled]="!voiceJoined()"
+                [attr.aria-pressed]="!voiceMicMuted()"
+                [title]="voiceJoined() ? (voiceMicMuted() ? 'Unmute mic' : 'Mute mic') : 'Connecting voice…'"
+              >
+                {{ !voiceJoined() ? 'Voice…' : voiceMicMuted() ? 'Mic muted' : 'Mic live' }}
+              </button>
+              <label class="mic-volume">
+                <span class="ctrl-label">Coach vol</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  [value]="remoteVolume()"
+                  (input)="onMicVolumeInput($event)"
+                  [disabled]="!voiceJoined()"
+                  aria-label="Coach voice volume"
+                />
+              </label>
+            }
+          </div>
+          @if (voice.enabled && voiceError()) {
+            <p class="voice-error">Voice: {{ voiceError() }}</p>
+          }
+          @if (voice.enabled && voice.needsAudioUnlock()) {
+            <p class="voice-error">
+              Browser blocked coach audio.
+              <button type="button" class="ctrl-btn" (click)="unlockVoiceAudio()">
+                Click to enable voice
+              </button>
+            </p>
+          }
+        </div>
+        <app-stream-review-stage role="player" [sessionId]="sessionId" />
+      </div>
+    } @else {
+    <div class="watch-stage" [class.is-dimmed]="showWaitingOverlay() || isDeclined()">
       <div class="watch-layout">
         <section class="player-column">
           <div class="video-frame" #videoWrapper>
@@ -164,16 +226,22 @@
               <p class="review-hint">
                 Review Mode — scrub freely, click cyan markers to replay coach explanations.
               </p>
-              <button
-                type="button"
-                class="ctrl-btn leave-btn"
-                (click)="leaveSession()"
-                [disabled]="leavingSession()"
-              >
-                {{ leavingSession() ? 'Leaving…' : 'Leave Session' }}
-              </button>
-              @if (leaveError()) {
-                <p class="voice-error">{{ leaveError() }}</p>
+              @if (isStatusReviewing()) {
+                <button
+                  type="button"
+                  class="ctrl-btn leave-btn"
+                  (click)="leaveSession()"
+                  [disabled]="leavingSession()"
+                >
+                  {{ leavingSession() ? 'Leaving…' : 'Leave Session' }}
+                </button>
+                @if (leaveError()) {
+                  <p class="voice-error">{{ leaveError() }}</p>
+                }
+              } @else {
+                <button type="button" class="ctrl-btn leave-btn" (click)="goBack()">
+                  Back to workspace
+                </button>
               }
             } @else {
               @if (voice.enabled) {
@@ -287,7 +355,13 @@
                 />
               </svg>
               <span class="timestamp">{{ formatTime(ann.timestamp) }}</span>
-              <span class="ann-text">{{ ann.text || 'Flag' }}</span>
+              <div class="annotation-copy">
+                <span class="ann-text">{{ ann.text || 'Flag' }}</span>
+                <span
+                  class="history-badge"
+                  *ngIf="historyBadgeLabel(ann.priorSessionNumbers) as hist"
+                >{{ hist }}</span>
+              </div>
             </li>
           </ul>
           <p class="empty-list" *ngIf="annotations.length === 0">No notes yet.</p>
@@ -337,7 +411,13 @@
         </div>
       }
 
-      @if (!showWaitingOverlay() && !isDeclined() && !isCompleted() && !isReviewing() && needsPlaybackUnlock()) {
+      @if (
+        !isStreamReview() &&
+        !showWaitingOverlay() &&
+        !isDeclined() &&
+        !isReviewing() &&
+        needsPlaybackUnlock()
+      ) {
         <div class="status-overlay" role="dialog" aria-live="polite">
           <div class="overlay-card hud-frame">
             <p class="overlay-title">Ready to watch</p>
@@ -361,22 +441,25 @@
             <p class="overlay-desc">
               The coach couldn't start this session — please try uploading again.
             </p>
-            <button type="button" class="btn-primary" (click)="goBack()">Back to guest</button>
-          </div>
-        </div>
-      }
-
-      @if (isCompleted()) {
-        <div class="status-overlay is-completed" role="alert">
-          <div class="overlay-card hud-frame">
-            <p class="overlay-title">Session Ended</p>
-            <p class="overlay-desc">
-              This review session is complete.
-            </p>
-            <button type="button" class="btn-primary" (click)="goBack()">Back to guest</button>
+            <button type="button" class="btn-primary" (click)="goBack()">Back to workspace</button>
           </div>
         </div>
       }
     </div>
+
+    <!-- Same PiP shell as Compare: coach screen share attaches as a <video>, not an iframe. -->
+    @if (voice.remoteScreenStream(); as screenStream) {
+      <app-pip-overlay title="Coach screen" [closable]="false">
+        <video
+          #screenShareVideo
+          [srcObject]="screenStream"
+          autoplay
+          playsinline
+          muted
+          (loadedmetadata)="playScreenShareVideo($event)"
+        ></video>
+      </app-pip-overlay>
+    }
+    }
   }
 </div>

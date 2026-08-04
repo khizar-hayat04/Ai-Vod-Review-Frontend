@@ -17,6 +17,7 @@ export interface JoinSessionChannelOptions {
   presence?: SessionPresenceMeta & {
     track?: boolean;
     onSync?: (playerOnline: boolean) => void;
+    onCoachSync?: (coachOnline: boolean) => void;
   };
 }
 
@@ -43,12 +44,18 @@ export class SessionSyncService {
   async joinFollower(
     sessionId: string,
     onEvent: (event: SessionSyncEvent) => void,
-    presence?: SessionPresenceMeta
+    presence?: SessionPresenceMeta & {
+      onCoachPresence?: (online: boolean) => void;
+    }
   ): Promise<void> {
     await this.joinChannel(sessionId, {
       onEvent,
       presence: presence
-        ? { ...presence, track: true }
+        ? {
+            ...presence,
+            track: true,
+            onCoachSync: presence.onCoachPresence,
+          }
         : { role: 'player', track: true },
     });
   }
@@ -98,9 +105,14 @@ export class SessionSyncService {
       });
     }
 
-    if (options.presence?.onSync) {
+    if (options.presence?.onSync || options.presence?.onCoachSync) {
       const report = () => {
-        options.presence!.onSync!(this.hasPlayerPresence());
+        if (options.presence?.onSync) {
+          options.presence.onSync(this.hasPlayerPresence());
+        }
+        if (options.presence?.onCoachSync) {
+          options.presence.onCoachSync(this.hasCoachPresence());
+        }
       };
       this.channel.on('presence', { event: 'sync' }, report);
       this.channel.on('presence', { event: 'join' }, report);
@@ -122,6 +134,9 @@ export class SessionSyncService {
             if (options.presence?.onSync) {
               options.presence.onSync(this.hasPlayerPresence());
             }
+            if (options.presence?.onCoachSync) {
+              options.presence.onCoachSync(this.hasCoachPresence());
+            }
             resolve();
           } catch (err) {
             reject(err);
@@ -135,12 +150,20 @@ export class SessionSyncService {
   }
 
   hasPlayerPresence(): boolean {
+    return this.hasRolePresence('player');
+  }
+
+  hasCoachPresence(): boolean {
+    return this.hasRolePresence('coach');
+  }
+
+  private hasRolePresence(role: SessionPresenceRole): boolean {
     const state = (this.channel?.presenceState() ?? {}) as RealtimePresenceState<{
       role?: string;
     }>;
     for (const metas of Object.values(state)) {
       for (const meta of metas) {
-        if (meta?.role === 'player') return true;
+        if (meta?.role === role) return true;
       }
     }
     return false;

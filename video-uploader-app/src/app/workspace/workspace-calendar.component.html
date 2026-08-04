@@ -1,0 +1,135 @@
+<section class="calendar-panel hud-frame">
+  <div class="calendar-header">
+    <p class="panel-title">Calendar</p>
+    <div class="month-nav">
+      <button type="button" class="nav-btn" (click)="prevMonth()" aria-label="Previous month">‹</button>
+      <span class="month-label">{{ monthLabel() }}</span>
+      <button type="button" class="nav-btn" (click)="nextMonth()" aria-label="Next month">›</button>
+    </div>
+  </div>
+
+  <p class="panel-desc">
+    Session counts show past reviews. Click a day to add a reminder note.
+  </p>
+
+  @if (localFallback()) {
+    <p class="fallback-note">
+      Reminders are saved on this device until you run
+      <code>supabase/coach_reminders.sql</code> in Supabase.
+    </p>
+  }
+
+  @if (loading()) {
+    <p class="status-line">Loading calendar…</p>
+  } @else if (error()) {
+    <p class="save-error">{{ error() }}</p>
+    <button type="button" class="save-btn" (click)="load()">Retry</button>
+  } @else {
+    <div class="weekday-row" aria-hidden="true">
+      @for (day of weekdays; track day) {
+        <span class="weekday">{{ day }}</span>
+      }
+    </div>
+
+    <div class="day-grid" role="grid" aria-label="Month calendar">
+      @for (cell of cells(); track cell.dateKey) {
+        <button
+          type="button"
+          class="day-cell"
+          [class.out-month]="!cell.inMonth"
+          [class.is-today]="cell.isToday"
+          [class.is-selected]="selectedDate() === cell.dateKey"
+          [class.has-sessions]="cell.sessionCount > 0"
+          [class.has-reminders]="cell.reminderCount > 0"
+          (click)="selectDay(cell)"
+          [attr.aria-label]="
+            cell.dateKey +
+            (cell.sessionCount ? ', ' + cell.sessionCount + ' sessions' : '') +
+            (cell.reminderCount ? ', ' + cell.reminderCount + ' reminders' : '')
+          "
+        >
+          <span class="day-num">{{ cell.day }}</span>
+          @if (cell.sessionCount > 0) {
+            <span class="session-badge" title="Sessions">{{ cell.sessionCount }}</span>
+          }
+          @if (cell.reminderCount > 0) {
+            <span class="reminder-dot" title="Reminders" aria-hidden="true"></span>
+          }
+        </button>
+      }
+    </div>
+
+    @if (selectedDate(); as dateKey) {
+      <div class="day-detail">
+        <p class="detail-title">{{ selectedLabel() }}</p>
+        <p class="detail-meta">
+          {{
+            selectedSessionCount() === 1
+              ? '1 session on this day'
+              : selectedSessionCount() + ' sessions on this day'
+          }}
+        </p>
+
+        <ul class="reminder-list">
+          @for (rem of selectedReminders(); track rem.id) {
+            <li class="reminder-row">
+              <div class="reminder-copy">
+                @if (rem.reminderTime) {
+                  <span class="reminder-time">{{ rem.reminderTime }}</span>
+                }
+                <span class="reminder-note">{{ rem.note || '(no note)' }}</span>
+              </div>
+              <button
+                type="button"
+                class="reminder-remove"
+                (click)="removeReminder(rem)"
+                [disabled]="saving()"
+                aria-label="Delete reminder"
+                title="Delete"
+              >
+                ×
+              </button>
+            </li>
+          } @empty {
+            <li class="reminder-empty">No reminders for this day.</li>
+          }
+        </ul>
+
+        <div class="reminder-form">
+          <label class="field-label" for="reminder-time">Time (optional)</label>
+          <input
+            id="reminder-time"
+            type="time"
+            class="time-input"
+            [ngModel]="draftTime()"
+            (ngModelChange)="onDraftTime($event)"
+          />
+
+          <label class="field-label" for="reminder-note">Note</label>
+          <textarea
+            id="reminder-note"
+            class="note-input"
+            rows="3"
+            [ngModel]="draftNote()"
+            (ngModelChange)="onDraftNote($event)"
+            placeholder="e.g. Coaching session planned…"
+          ></textarea>
+
+          <div class="form-actions">
+            <button
+              type="button"
+              class="save-btn"
+              [disabled]="saving()"
+              (click)="addReminder()"
+            >
+              {{ saving() ? 'Saving…' : 'Add reminder' }}
+            </button>
+            @if (saveError(); as err) {
+              <span class="save-error">{{ err }}</span>
+            }
+          </div>
+        </div>
+      </div>
+    }
+  }
+</section>

@@ -8,13 +8,22 @@ import { LoginComponent } from './auth/login.component';
 import { SignupComponent } from './auth/signup.component';
 import { WorkspaceComponent } from './workspace/workspace.component';
 import { WorkspaceStudentComponent } from './workspace/workspace-student.component';
+import { MyCoachesComponent } from './my-coaches/my-coaches.component';
+import { MyCoachesCoachComponent } from './my-coaches/my-coaches-coach.component';
 import { SoloWaitingComponent } from './session/solo-waiting.component';
+import { SettingsComponent } from './settings/settings.component';
+import { ProfileHubComponent } from './profile/profile-hub.component';
+import { PublicProfileComponent } from './profile/public-profile.component';
+import { PublicCoachProfileComponent } from './coaches/public-coach-profile.component';
 import { authGuard, coachGuard, guestOnlyGuard, playerGuard } from './auth/auth.guards';
 
 export const routes: Routes = [
   { path: '', component: LandingComponent },
   { path: 'login', component: LoginComponent, canActivate: [guestOnlyGuard] },
   { path: 'signup', component: SignupComponent, canActivate: [guestOnlyGuard] },
+  // Public shareable cards — no auth.
+  { path: 'p/:playerId', component: PublicProfileComponent },
+  { path: 'c/:coachId', component: PublicCoachProfileComponent },
   { path: 'host', component: HostComponent, canActivate: [authGuard, coachGuard] },
   { path: 'host/:sessionId', component: HostComponent, canActivate: [authGuard, coachGuard] },
   {
@@ -27,7 +36,23 @@ export const routes: Routes = [
     component: WorkspaceStudentComponent,
     canActivate: [authGuard, coachGuard],
   },
-  { path: 'guest', component: GuestUploadComponent, canActivate: [authGuard, playerGuard] },
+  {
+    path: 'my-coaches',
+    component: MyCoachesComponent,
+    canActivate: [authGuard, playerGuard],
+  },
+  {
+    path: 'my-coaches/coach/:coachId',
+    component: MyCoachesCoachComponent,
+    canActivate: [authGuard, playerGuard],
+  },
+  {
+    path: 'profile',
+    component: ProfileHubComponent,
+    canActivate: [authGuard],
+  },
+  // Players: Riot / game accounts. Coaches: account settings without Riot ID.
+  { path: 'settings', component: SettingsComponent, canActivate: [authGuard] },
   {
     path: 'upload/:sessionId',
     component: GuestUploadComponent,

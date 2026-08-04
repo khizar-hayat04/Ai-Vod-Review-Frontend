@@ -2,11 +2,34 @@
   <div class="asking-banner" *ngIf="playerAskingQuestion" role="status" aria-live="polite">
     🎙️ Player is asking a question
   </div>
+  <div
+    class="recurring-banner"
+    *ngIf="recurringAlert as alert"
+    role="alertdialog"
+    aria-live="assertive"
+    aria-label="Recurring mistake warning"
+  >
+    <div class="recurring-banner-main">
+      <p class="recurring-banner-title">Recurring Mistake: {{ alert.label }}</p>
+      <p class="recurring-banner-meta">
+        Previously noted in {{ alert.sessionsLabel }}
+      </p>
+    </div>
+    <div class="recurring-banner-actions">
+      <button type="button" class="recurring-dismiss" (click)="dismissRecurringAlert()">
+        Dismiss
+      </button>
+      <button type="button" class="recurring-suppress" (click)="suppressRecurringAlert()">
+        Do not show again
+      </button>
+    </div>
+  </div>
   <div class="video-wrapper" #videoWrapper>
     <video #videoEl
-      [src]="videoUrl"
+      [src]="mediaStream ? null : videoUrl"
       [style.transform]="videoTransform"
       [class.zoomed]="isZoomed"
+      [attr.playsinline]="liveStreamMode ? true : null"
       (play)="onPlay()" (pause)="onPause()"
       (timeupdate)="onTimeUpdate()" (loadedmetadata)="onLoadedMetadata()"
       (click)="togglePlay()">
@@ -57,13 +80,13 @@
 
   <div class="controls-bar" #controlsBar [class.is-fullscreen]="isFullscreen">
     <div class="controls-left">
-      <button class="player-btn" (click)="togglePlay()">{{ isPlaying ? '&#10074;&#10074;' : '&#9654;' }}</button>
-      <button class="player-btn icon-button" (click)="stepFrame(-1)" title="Previous frame" aria-label="Previous frame">
+      <button class="player-btn" (click)="togglePlay()" [disabled]="liveStreamMode">{{ isPlaying ? '&#10074;&#10074;' : '&#9654;' }}</button>
+      <button class="player-btn icon-button" (click)="stepFrame(-1)" title="Previous frame" aria-label="Previous frame" [disabled]="liveStreamMode">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
           <path d="M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z"/>
         </svg>
       </button>
-      <button class="player-btn icon-button" (click)="stepFrame(1)" title="Next frame" aria-label="Next frame">
+      <button class="player-btn icon-button" (click)="stepFrame(1)" title="Next frame" aria-label="Next frame" [disabled]="liveStreamMode">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
           <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>
         </svg>
@@ -142,8 +165,10 @@
       </div>
 
       <div class="seek-wrapper">
-        <input type="range" min="0" [max]="duration" step="0.01"
-               [value]="currentTime" (input)="onSeekBarInput($event)" />
+        <input type="range" min="0" [max]="duration || 1" step="0.01"
+               [value]="currentTime" (input)="onSeekBarInput($event)"
+               [disabled]="liveStreamMode"
+               [class.is-live-locked]="liveStreamMode" />
         <div class="loop-segment" *ngIf="hasLoop"
              [style.left.%]="loopSegmentLeft" [style.width.%]="loopSegmentWidth"></div>
         <div class="flag-marks">
@@ -184,7 +209,7 @@
 
       <span class="time-label">{{ formatTime(currentTime) }} / {{ formatTime(duration) }}</span>
 
-      <select class="player-btn speed-select" [ngModel]="playbackRate" (ngModelChange)="setPlaybackRate($event)">
+      <select class="player-btn speed-select" [ngModel]="playbackRate" (ngModelChange)="setPlaybackRate($event)" [disabled]="liveStreamMode">
         <option [ngValue]="0.25">0.25x</option>
         <option [ngValue]="0.5">0.5x</option>
         <option [ngValue]="1">1x</option>
@@ -357,8 +382,25 @@
           <button class="player-btn draw-action-btn" type="button" (click)="clearLoop($event)" [disabled]="loopStart == null && loopEnd == null" title="Clear loop" aria-label="Clear loop">✕</button>
         </div>
 
-        <button class="player-btn loop-toggle-btn" type="button" (click)="toggleLoopMenu($event)" [class.active]="isLoopMenuOpen || isLooping" [attr.aria-expanded]="isLoopMenuOpen" aria-label="Loop tools">LOOP</button>
+        <button class="player-btn loop-toggle-btn" type="button" (click)="toggleLoopMenu($event)" [class.active]="isLoopMenuOpen || isLooping" [attr.aria-expanded]="isLoopMenuOpen" aria-label="Loop tools" [disabled]="liveStreamMode">LOOP</button>
       </div>
+
+      <!-- Live screen share: pauses the VOD on both sides, then shares to the player. -->
+      <button
+        *ngIf="showScreenShare()"
+        class="player-btn screen-share-btn"
+        type="button"
+        (click)="toggleScreenShare($event)"
+        [class.active]="screenSharing()"
+        [attr.aria-pressed]="screenSharing()"
+        [attr.aria-label]="screenSharing() ? 'Stop Screen Share' : 'Start Screen Share'"
+        [title]="
+          screenShareError()
+            || (screenSharing() ? 'Stop sharing your screen' : 'Pause the VOD and share your screen')
+        "
+      >
+        {{ screenSharing() ? 'Stop Screen Share' : 'Start Screen Share' }}
+      </button>
     </div>
 
     <div class="controls-right">
@@ -405,12 +447,18 @@
       <button type="button" class="filter-chip" [class.active]="annotationFilter === 'question'" (click)="setAnnotationFilter('question', $event)">Questions</button>
     </div>
     <ul class="item-list panel-item-list">
-      <li *ngFor="let ann of filteredAnnotationItems">
+      <li *ngFor="let ann of filteredAnnotationItems" class="annotation-item">
         <svg class="flag-icon flag-icon--list" viewBox="0 0 16 20" aria-hidden="true">
           <path [attr.fill]="categoryColor(ann.category)" d="M2 1h1.5v18H2V1zm1.5 0h9.2l-1.8 3.4 1.8 3.4H3.5V1z"/>
         </svg>
         <button class="timestamp-jump" type="button" (click)="seekTo(ann.timestamp)">{{ formatTime(ann.timestamp) }}</button>
-        <span>{{ ann.text || 'Flag' }}</span>
+        <div class="annotation-copy">
+          <span class="ann-text">{{ ann.text || 'Flag' }}</span>
+          <span
+            class="history-badge"
+            *ngIf="historyBadgeLabel(ann.priorSessionNumbers) as hist"
+          >{{ hist }}</span>
+        </div>
         <button class="remove-item" *ngIf="ann.kind === 'note'" type="button" (click)="removeNote(ann.id)">&#10005;</button>
         <button class="remove-item" *ngIf="ann.kind === 'flag'" type="button" (click)="removeFlag(ann.id)">&#10005;</button>
       </li>
@@ -446,12 +494,18 @@
       <button type="button" class="filter-chip" [class.active]="annotationFilter === 'question'" (click)="setAnnotationFilter('question', $event)">Questions</button>
     </div>
     <ul class="item-list">
-      <li *ngFor="let ann of filteredAnnotationItems">
+      <li *ngFor="let ann of filteredAnnotationItems" class="annotation-item">
         <svg class="flag-icon flag-icon--list" viewBox="0 0 16 20" aria-hidden="true">
           <path [attr.fill]="categoryColor(ann.category)" d="M2 1h1.5v18H2V1zm1.5 0h9.2l-1.8 3.4 1.8 3.4H3.5V1z"/>
         </svg>
         <button class="timestamp-jump" type="button" (click)="seekTo(ann.timestamp)">{{ formatTime(ann.timestamp) }}</button>
-        <span>{{ ann.text || 'Flag' }}</span>
+        <div class="annotation-copy">
+          <span class="ann-text">{{ ann.text || 'Flag' }}</span>
+          <span
+            class="history-badge"
+            *ngIf="historyBadgeLabel(ann.priorSessionNumbers) as hist"
+          >{{ hist }}</span>
+        </div>
         <button class="remove-item" *ngIf="ann.kind === 'note'" type="button" (click)="removeNote(ann.id)">&#10005;</button>
         <button class="remove-item" *ngIf="ann.kind === 'flag'" type="button" (click)="removeFlag(ann.id)">&#10005;</button>
       </li>

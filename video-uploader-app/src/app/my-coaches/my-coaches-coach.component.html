@@ -1,0 +1,329 @@
+<div class="workspace-shell">
+  <app-header />
+
+  @if (loading()) {
+    <p class="status-line">Loading coach…</p>
+  } @else if (error()) {
+    <section class="panel hud-frame">
+      <p class="empty-title">Couldn't open coach</p>
+      <p class="empty-desc">{{ error() }}</p>
+      <a routerLink="/my-coaches" class="cta-button">Back to Workspace</a>
+    </section>
+  } @else if (detail(); as d) {
+    <section class="page-hero">
+      <p class="eyebrow">COACH</p>
+      <div class="title-row">
+        <span class="avatar" aria-hidden="true">{{ initial(d.displayName) }}</span>
+        <h1>{{ d.displayName }}</h1>
+      </div>
+    </section>
+
+    <section class="stats-row">
+      <article class="stat-card hud-frame">
+        <p class="stat-label">Sessions</p>
+        <p class="stat-value">{{ d.sessionCount }}</p>
+      </article>
+      <article class="stat-card hud-frame">
+        <p class="stat-label">Mistakes flagged</p>
+        <p class="stat-value">{{ d.mistakeCount }}</p>
+      </article>
+      <article class="stat-card hud-frame">
+        <p class="stat-label">Training time</p>
+        <p class="stat-value">{{ formatTrainingTime(d.trainingSeconds) }}</p>
+      </article>
+    </section>
+
+    <section class="panel hud-frame notes-block">
+      <button
+        type="button"
+        class="notes-header"
+        (click)="toggleNotes()"
+        [attr.aria-expanded]="notesOpen()"
+      >
+        <span class="notes-header-main">
+          <span class="session-chevron" aria-hidden="true">{{ notesOpen() ? '▾' : '▸' }}</span>
+          <span class="panel-title notes-title">My Notes</span>
+        </span>
+        <span class="notes-hint">Private — only you can see this</span>
+      </button>
+
+      @if (notesOpen()) {
+        <div class="notes-body">
+          <textarea
+            id="player-coach-notes"
+            class="notes-input"
+            rows="5"
+            [ngModel]="noteDraft()"
+            (ngModelChange)="onNoteDraft($event)"
+            (blur)="savePlayerNote()"
+            placeholder="Reflections and goals for training with this coach…"
+          ></textarea>
+          <div class="notes-actions">
+            <button
+              type="button"
+              class="save-btn"
+              [disabled]="noteSaving()"
+              (click)="savePlayerNote($event)"
+            >
+              {{ noteSaving() ? 'Saving…' : 'Save' }}
+            </button>
+            @if (noteSaved()) {
+              <span class="save-status">Saved</span>
+            }
+            @if (noteError(); as err) {
+              <span class="save-error">{{ err }}</span>
+            }
+          </div>
+        </div>
+      }
+    </section>
+
+    <div class="detail-columns">
+      <section class="panel hud-frame sessions-panel">
+        <div class="sessions-heading">
+          <p class="panel-title">Sessions</p>
+          @if (d.sessions.length > 0) {
+            <div class="session-sort" role="group" aria-label="Sort sessions">
+              <span class="session-sort-label">Sort</span>
+              <button
+                type="button"
+                class="sort-chip"
+                [class.active]="sessionSort() === 'date'"
+                (click)="setSessionSort('date')"
+              >
+                Date
+              </button>
+              <button
+                type="button"
+                class="sort-chip"
+                [class.active]="sessionSort() === 'length'"
+                (click)="setSessionSort('length')"
+              >
+                Length
+              </button>
+              <button
+                type="button"
+                class="sort-chip"
+                [class.active]="sessionSort() === 'mistakes'"
+                (click)="setSessionSort('mistakes')"
+              >
+                Mistakes
+              </button>
+            </div>
+          }
+        </div>
+        @if (d.sessions.length === 0) {
+          <p class="panel-desc">No sessions yet.</p>
+        } @else {
+          <ul class="session-list">
+            @for (session of sortedSessions(); track session.sessionId) {
+              <li class="session-row" [class.is-open]="isExpanded(session.sessionId)">
+                <div class="session-header">
+                  <button
+                    type="button"
+                    class="session-toggle"
+                    (click)="toggleSession(session)"
+                    [attr.aria-expanded]="isExpanded(session.sessionId)"
+                  >
+                    <span class="session-toggle-main">
+                      <span class="session-chevron" aria-hidden="true">
+                        {{ isExpanded(session.sessionId) ? '▾' : '▸' }}
+                      </span>
+                      <span class="session-title">{{ sessionTitle(session) }}</span>
+                      @if (session.unwatched) {
+                        <span class="new-badge">New</span>
+                      }
+                    </span>
+                    <span class="session-meta">
+                      <span class="session-duration">{{ formatSessionLength(session.durationSeconds) }}</span>
+                      <span class="session-count">{{ mistakeCountLabel(session.mistakes.length) }}</span>
+                    </span>
+                  </button>
+                  <a
+                    class="session-open"
+                    [routerLink]="['/session', session.sessionId, 'watch']"
+                    title="Open in Review Mode"
+                  >
+                    Open review
+                  </a>
+                  <button
+                    type="button"
+                    class="session-remove"
+                    (click)="removeSession(session, $event)"
+                    [disabled]="deletingSessionId() === session.sessionId"
+                    [attr.aria-label]="'Remove ' + sessionTitle(session)"
+                    title="Remove session"
+                  >
+                    ×
+                  </button>
+                </div>
+
+                @if (isExpanded(session.sessionId)) {
+                  <div class="session-detail">
+                    <div class="session-section">
+                      <p class="session-section-title">Mistakes</p>
+                      @if (session.mistakes.length === 0) {
+                        <p class="panel-desc">No mistakes flagged in this session.</p>
+                      } @else {
+                        <ul class="mistake-list">
+                          @for (m of session.mistakes; track m.id) {
+                            <li class="mistake-item">
+                              <p class="mistake-text">
+                                {{ mistakeLabel(m) }}
+                                <span class="mistake-time">— {{ formatVideoTime(m.videoTimestamp) }}</span>
+                              </p>
+                            </li>
+                          }
+                        </ul>
+                      }
+                    </div>
+
+                    <div class="session-section">
+                      <p class="session-section-title">Explanations</p>
+                      @if (session.explanations.length === 0) {
+                        <p class="panel-desc">No explanations recorded in this session.</p>
+                      } @else {
+                        <ul class="mistake-list">
+                          @for (exp of session.explanations; track exp.id) {
+                            <li class="mistake-item explanation-item">
+                              <p class="mistake-text">
+                                {{ explanationLabel(exp) }}
+                                <span class="mistake-time">— {{ formatVideoTime(exp.videoTimestamp) }}</span>
+                              </p>
+                            </li>
+                          }
+                        </ul>
+                      }
+                    </div>
+                  </div>
+                }
+              </li>
+            }
+          </ul>
+        }
+      </section>
+
+      <div class="side-column">
+        <section class="panel hud-frame top-mistakes-panel">
+          <p class="panel-title">Top Mistakes</p>
+          @if (topMistakesLoading()) {
+            <p class="panel-desc">Finding patterns…</p>
+          } @else if (topMistakesError()) {
+            <p class="panel-desc">{{ topMistakesError() }}</p>
+          } @else if (topMistakes().length === 0) {
+            <p class="panel-desc">
+              No repeated mistakes yet — keep tracking sessions to spot patterns.
+            </p>
+          } @else {
+            <ul class="top-mistake-list">
+              @for (group of topMistakes(); track $index; let i = $index) {
+                <li class="top-mistake-row" [class.is-open]="isGroupExpanded(i)">
+                  <button
+                    type="button"
+                    class="top-mistake-toggle"
+                    (click)="toggleGroup(i)"
+                    [attr.aria-expanded]="isGroupExpanded(i)"
+                  >
+                    <span class="top-mistake-label">{{ group.label }}</span>
+                    <span class="top-mistake-badge">×{{ group.count }}</span>
+                  </button>
+                  @if (isGroupExpanded(i)) {
+                    <ul class="top-occurrence-list">
+                      @for (occ of group.occurrences; track $index) {
+                        <li class="top-occurrence">
+                          <span class="top-occurrence-text">
+                            {{ occurrenceLabel(occ) }}
+                          </span>
+                        </li>
+                      }
+                    </ul>
+                  }
+                </li>
+              }
+            </ul>
+          }
+        </section>
+
+        <section class="panel hud-frame good-plays-panel">
+          <p class="panel-title">Good Plays</p>
+          @if (goodPlaysLoading()) {
+            <p class="panel-desc">Finding patterns…</p>
+          } @else if (goodPlaysError()) {
+            <p class="panel-desc">{{ goodPlaysError() }}</p>
+          } @else if (goodPlays().length === 0) {
+            <p class="panel-desc">No good plays recorded yet.</p>
+          } @else {
+            <ul class="top-mistake-list">
+              @for (group of goodPlays(); track $index; let i = $index) {
+                <li class="top-mistake-row" [class.is-open]="isGoodPlayGroupExpanded(i)">
+                  <button
+                    type="button"
+                    class="top-mistake-toggle"
+                    (click)="toggleGoodPlayGroup(i)"
+                    [attr.aria-expanded]="isGoodPlayGroupExpanded(i)"
+                  >
+                    <span class="top-mistake-label">{{ group.label }}</span>
+                    <span class="top-mistake-badge is-good">×{{ group.count }}</span>
+                  </button>
+                  @if (isGoodPlayGroupExpanded(i)) {
+                    <ul class="top-occurrence-list">
+                      @for (occ of group.occurrences; track $index) {
+                        <li class="top-occurrence">
+                          <span class="top-occurrence-text">
+                            {{ occurrenceLabel(occ) }}
+                          </span>
+                        </li>
+                      }
+                    </ul>
+                  }
+                </li>
+              }
+            </ul>
+          }
+        </section>
+      </div>
+    </div>
+
+    <section class="panel hud-frame trend-panel">
+      <p class="panel-title">Mistake Trend</p>
+      @if (trend(); as chart) {
+        <svg
+          class="trend-chart"
+          [attr.viewBox]="'0 0 ' + chart.width + ' ' + chart.height"
+          role="img"
+          aria-label="Mistakes flagged per session over time"
+        >
+          @for (line of chart.gridLines; track line.label) {
+            <line
+              class="trend-grid"
+              [attr.x1]="chart.axisX"
+              [attr.x2]="chart.width - 16"
+              [attr.y1]="line.y"
+              [attr.y2]="line.y"
+            />
+            <text class="trend-tick" [attr.x]="chart.axisX - 10" [attr.y]="line.y + 4">
+              {{ line.label }}
+            </text>
+          }
+
+          <path class="trend-area" [attr.d]="chart.areaPath" />
+          <path class="trend-line" [attr.d]="chart.linePath" />
+
+          @for (point of chart.points; track $index) {
+            <circle class="trend-dot" [attr.cx]="point.x" [attr.cy]="point.y" r="4">
+              <title>{{ point.tooltip }}</title>
+            </circle>
+            @if (point.showAxisLabel) {
+              <text class="trend-axis-label" [attr.x]="point.x" [attr.y]="chart.labelY">
+                {{ point.axisLabel }}
+              </text>
+            }
+          }
+        </svg>
+        <p class="panel-desc trend-caption">Mistakes flagged per session, oldest to newest.</p>
+      } @else {
+        <p class="panel-desc">Not enough sessions yet to show a trend.</p>
+      }
+    </section>
+  }
+</div>

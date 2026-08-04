@@ -11,11 +11,12 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { SessionsService } from '../sessions/sessions.service';
 import { ReviewSession } from '../sessions/session.model';
+import { AppHeaderComponent } from '../shared/app-header/app-header.component';
 
 @Component({
   selector: 'app-solo-waiting',
   standalone: true,
-  imports: [CommonModule, RouterLink],
+  imports: [CommonModule, RouterLink, AppHeaderComponent],
   templateUrl: './solo-waiting.component.html',
   styleUrl: './solo-waiting.component.css',
 })

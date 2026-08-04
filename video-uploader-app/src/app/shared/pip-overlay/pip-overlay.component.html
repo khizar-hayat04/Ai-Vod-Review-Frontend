@@ -1,0 +1,30 @@
+<div
+  class="pip-box"
+  [class.is-dragging]="dragging()"
+  [style.left.px]="x()"
+  [style.top.px]="y()"
+  [style.width.px]="w()"
+  [style.height.px]="h()"
+  (pointermove)="onPointerMove($event)"
+  (pointerup)="onPointerUp($event)"
+  (pointercancel)="onPointerUp($event)"
+>
+  <div class="pip-header" (pointerdown)="onDragStart($event)">
+    <span class="pip-title">{{ title }}</span>
+    @if (closable) {
+      <button type="button" class="pip-close" (click)="close()" aria-label="Close overlay">
+        ×
+      </button>
+    }
+  </div>
+
+  <div class="pip-body">
+    <ng-content />
+  </div>
+
+  <div
+    class="pip-resize"
+    (pointerdown)="onResizeStart($event)"
+    aria-label="Resize overlay"
+  ></div>
+</div>

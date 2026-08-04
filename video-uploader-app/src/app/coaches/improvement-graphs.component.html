@@ -1,0 +1,65 @@
+@if (students.length === 0) {
+  <p class="graphs-empty">{{ emptyHint }}</p>
+} @else {
+  <div class="graphs-grid">
+    @for (student of students; track titleFor(student) + '-' + student.rankDelta) {
+      <article class="progress-card hud-frame">
+        <header class="progress-head">
+          <h3 class="progress-name">{{ titleFor(student) }}</h3>
+          <span class="progress-delta">{{ formatDelta(student) }}</span>
+        </header>
+
+        @if (chartFor(student); as chart) {
+          <svg
+            class="progress-chart"
+            [attr.viewBox]="'0 0 ' + chart.width + ' ' + chart.height"
+            role="img"
+            [attr.aria-label]="
+              titleFor(student) +
+              ' rank from ' +
+              (student.baselineRankLabel || student.baselineRankTier) +
+              ' to ' +
+              (student.currentRankLabel || student.currentRankTier)
+            "
+          >
+            <path class="progress-area" [attr.d]="chart.areaPath" />
+            <path class="progress-line" [attr.d]="chart.linePath" />
+            @for (point of chart.points; track point.label) {
+              <circle class="progress-dot" [attr.cx]="point.x" [attr.cy]="point.y" r="4">
+                <title>{{ point.label }}: {{ point.valueLabel }}</title>
+              </circle>
+              <text
+                class="progress-axis"
+                [attr.x]="point.x"
+                [attr.y]="chart.height - 8"
+              >
+                {{ point.label }}
+              </text>
+            }
+          </svg>
+        }
+
+        <p class="rank-change">
+          {{ student.baselineRankLabel || ('Tier ' + student.baselineRankTier) }}
+          →
+          {{ student.currentRankLabel || ('Tier ' + student.currentRankTier) }}
+        </p>
+
+        <div class="metric-row">
+          <span class="metric">
+            K/D {{ formatKd(student.baselineKd) }} → {{ formatKd(student.currentKd) }}
+            @if (kdDelta(student); as kd) {
+              <span class="metric-delta">({{ kd }})</span>
+            }
+          </span>
+          <span class="metric">
+            WR {{ formatWr(student.baselineWinRate) }} → {{ formatWr(student.currentWinRate) }}
+            @if (wrDelta(student); as wr) {
+              <span class="metric-delta">({{ wr }})</span>
+            }
+          </span>
+        </div>
+      </article>
+    }
+  </div>
+}

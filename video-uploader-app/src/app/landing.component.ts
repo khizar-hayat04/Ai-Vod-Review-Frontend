@@ -1,36 +1,71 @@
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
-import { Router, RouterLink } from '@angular/router';
+import {
+  AfterViewInit,
+  Component,
+  ElementRef,
+  OnDestroy,
+  OnInit,
+  ViewChild,
+  inject,
+  signal,
+} from '@angular/core';
+import { animate, JSAnimation } from 'animejs';
+import { Router } from '@angular/router';
 import { AuthService } from './auth/auth.service';
 import { SessionsService } from './sessions/sessions.service';
 import { ReviewSession } from './sessions/session.model';
+import { AppHeaderComponent } from './shared/app-header/app-header.component';
 
 @Component({
   selector: 'app-landing',
   standalone: true,
-  imports: [RouterLink],
+  imports: [AppHeaderComponent],
   templateUrl: './landing.component.html',
   styleUrl: './landing.component.css',
 })
-export class LandingComponent implements OnInit {
+export class LandingComponent implements OnInit, AfterViewInit, OnDestroy {
   private readonly auth = inject(AuthService);
   private readonly sessions = inject(SessionsService);
   private readonly router = inject(Router);
 
-  readonly isLoggedIn = this.auth.isLoggedIn;
-  readonly profile = this.auth.profile;
-  readonly role = this.auth.role;
-  readonly isCoach = computed(() => this.role() === 'coach');
-  readonly isPlayer = computed(() => this.role() === 'player');
+  @ViewChild('startBtnTurbulence')
+  private startBtnTurbulence?: ElementRef<SVGFETurbulenceElement>;
+
+  @ViewChild('startBtnDisplacement')
+  private startBtnDisplacement?: ElementRef<SVGFEDisplacementMapElement>;
 
   readonly readyReview = signal<(ReviewSession & { coach_display_name: string }) | null>(null);
+
+  private startBtnAnim?: JSAnimation;
 
   ngOnInit(): void {
     void this.checkReadyReviews();
   }
 
-  async logout(): Promise<void> {
-    await this.auth.logout();
-    await this.router.navigate(['/']);
+  ngAfterViewInit(): void {
+    const turbulence = this.startBtnTurbulence?.nativeElement;
+    const displacement = this.startBtnDisplacement?.nativeElement;
+    if (!turbulence || !displacement) return;
+
+    this.startBtnAnim = animate([turbulence, displacement], {
+      baseFrequency: 0.05,
+      scale: 5,
+      alternate: true,
+      loop: true,
+      duration: 3200,
+      ease: 'inOutSine',
+    });
+  }
+
+  ngOnDestroy(): void {
+    this.startBtnAnim?.cancel();
+  }
+
+  async letsStart(): Promise<void> {
+    if (this.auth.isLoggedIn()) {
+      await this.router.navigate(['/host']);
+      return;
+    }
+    await this.router.navigate(['/login']);
   }
 
   async openReadyReview(): Promise<void> {

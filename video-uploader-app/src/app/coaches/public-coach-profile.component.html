@@ -1,0 +1,67 @@
+<div class="workspace-shell">
+  <app-header />
+
+  @if (loading()) {
+    <p class="status-line">Loading coach…</p>
+  } @else if (error()) {
+    <section class="empty-panel hud-frame">
+      <p class="empty-title">Profile unavailable</p>
+      <p class="empty-desc">{{ error() }}</p>
+      <a routerLink="/" class="cta-button">Back home</a>
+    </section>
+  } @else if (profile(); as p) {
+    <article class="coach-card hud-frame">
+      <header class="card-header">
+        <span class="card-avatar" aria-hidden="true">{{ initial(p.displayName) }}</span>
+        <div class="card-identity">
+          <p class="eyebrow">PUBLIC COACH CARD</p>
+          <h1 class="card-name">{{ p.displayName }}</h1>
+          @if (p.games.length > 0) {
+            <div class="game-pills">
+              @for (game of p.games; track game) {
+                <span class="game-pill">{{ game }}</span>
+              }
+            </div>
+          }
+        </div>
+      </header>
+
+      <p class="bio">{{ p.bio || 'No bio yet.' }}</p>
+
+      <div class="card-stats">
+        <div class="card-stat">
+          <p class="stat-label">Students</p>
+          <p class="stat-value">{{ p.totalStudents }}</p>
+        </div>
+        <div class="card-stat">
+          <p class="stat-label">Sessions</p>
+          <p class="stat-value">{{ p.totalSessions }}</p>
+        </div>
+        <div class="card-stat">
+          <p class="stat-label">Ranked up</p>
+          <p class="stat-value">
+            {{ p.studentsRankedUp }}
+            <span class="stat-of">/ {{ p.studentsWithBaseline }}</span>
+          </p>
+        </div>
+      </div>
+
+      <section class="headline-block">
+        <p class="section-label">Improvement</p>
+        <p class="headline">{{ p.headline }}</p>
+      </section>
+    </article>
+
+    <section class="graphs-section">
+      <p class="section-label">Student progress</p>
+      <p class="section-hint">
+        Anonymized before → after rank for students who ranked up while training here.
+      </p>
+      <app-improvement-graphs
+        [students]="p.improvedGraphs"
+        [named]="false"
+        emptyHint="No ranked-up students to feature yet."
+      />
+    </section>
+  }
+</div>

@@ -1,0 +1,89 @@
+<header class="app-header">
+  <a routerLink="/" class="brand-mark" routerLinkActive="is-active" [routerLinkActiveOptions]="{ exact: true }">
+    Elusive
+  </a>
+
+  <div class="header-right">
+    <nav class="header-nav" aria-label="Main">
+      @if (isLoggedIn()) {
+        <a
+          routerLink="/"
+          class="nav-link"
+          routerLinkActive="is-active"
+          [routerLinkActiveOptions]="{ exact: true }"
+        >
+          Home
+        </a>
+
+        @if (isCoach()) {
+          <a routerLink="/host" class="nav-link" routerLinkActive="is-active">Host</a>
+          <a routerLink="/workspace" class="nav-link" routerLinkActive="is-active">
+            Workspace
+          </a>
+        }
+
+        @if (isPlayer()) {
+          <a routerLink="/my-coaches" class="nav-link" routerLinkActive="is-active">
+            Workspace
+          </a>
+        }
+      } @else {
+        <a
+          routerLink="/"
+          class="nav-link"
+          routerLinkActive="is-active"
+          [routerLinkActiveOptions]="{ exact: true }"
+        >
+          Home
+        </a>
+        <a routerLink="/login" class="nav-link" routerLinkActive="is-active">Log in</a>
+        <a routerLink="/signup" class="nav-link" routerLinkActive="is-active">Sign up</a>
+      }
+    </nav>
+
+    @if (isLoggedIn()) {
+      <div class="profile-menu" (click)="$event.stopPropagation()">
+        <button
+          type="button"
+          class="profile-trigger"
+          (click)="toggleMenu($event)"
+          [attr.aria-expanded]="menuOpen()"
+          aria-haspopup="menu"
+          [attr.aria-label]="'Account menu for ' + displayName()"
+        >
+          <span class="profile-avatar" aria-hidden="true">{{ avatarInitial() }}</span>
+        </button>
+
+        @if (menuOpen()) {
+          <div class="profile-dropdown" role="menu">
+            <p class="profile-name">{{ displayName() }}</p>
+            <a
+              routerLink="/profile"
+              class="dropdown-link"
+              role="menuitem"
+              (click)="closeMenu()"
+            >
+              Profile
+            </a>
+            <a
+              routerLink="/settings"
+              class="dropdown-link"
+              role="menuitem"
+              (click)="closeMenu()"
+            >
+              Settings
+            </a>
+            <button
+              type="button"
+              class="dropdown-link dropdown-button"
+              role="menuitem"
+              (click)="logout()"
+            >
+              Log out
+            </button>
+          </div>
+        }
+      </div>
+    }
+  </div>
+</header>

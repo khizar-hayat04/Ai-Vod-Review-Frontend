@@ -1,10 +1,5 @@
 <div class="workspace-shell">
-  <header class="brand-header">
-    <a routerLink="/" class="brand-mark">AI-VOD-REVIEW</a>
-    <nav class="header-nav">
-      <a routerLink="/workspace" class="nav-link">← Workspace</a>
-    </nav>
-  </header>
+  <app-header />
 
   @if (loading()) {
     <p class="status-line">Loading student…</p>
@@ -34,46 +29,181 @@
       </article>
     </section>
 
+    <section class="panel hud-frame endorse-panel">
+      <p class="panel-title">Endorse This Student</p>
+      <p class="panel-desc">
+        Tap a tag to endorse — already given tags stay highlighted.
+      </p>
+      <div class="endorse-pills" role="group" aria-label="Endorsement tags">
+        @for (tag of endorsementTags; track tag) {
+          <button
+            type="button"
+            class="endorse-pill"
+            [class.is-given]="isEndorsed(tag)"
+            [disabled]="isEndorsed(tag) || endorsingTag() === tag"
+            (click)="giveEndorsement(tag)"
+          >
+            {{ tag }}
+          </button>
+        }
+      </div>
+      @if (endorsementError(); as err) {
+        <p class="save-error">{{ err }}</p>
+      }
+    </section>
+
+    <section class="panel hud-frame testimonial-panel">
+      <p class="panel-title">Leave a Testimonial</p>
+      <p class="panel-desc">
+        A short written note the student can later feature on their profile.
+      </p>
+      <textarea
+        id="coach-testimonial"
+        class="testimonial-input"
+        rows="4"
+        [ngModel]="testimonialDraft()"
+        (ngModelChange)="onTestimonialDraft($event)"
+        placeholder="What stood out about training with this player…"
+      ></textarea>
+      <div class="testimonial-actions">
+        <button
+          type="button"
+          class="save-btn"
+          [disabled]="testimonialSaving()"
+          (click)="submitTestimonial()"
+        >
+          {{ testimonialSaving() ? 'Submitting…' : 'Submit' }}
+        </button>
+        @if (testimonialError(); as err) {
+          <span class="save-error">{{ err }}</span>
+        }
+      </div>
+
+      <p class="panel-subtitle">Your testimonials for {{ d.displayName }}</p>
+      <ul class="testimonial-list">
+        @for (t of testimonials(); track t.id) {
+          <li class="testimonial-row">
+            <p class="testimonial-text">{{ t.text }}</p>
+            <p class="testimonial-meta">
+              {{ formatSessionDate(t.createdAt) }}
+              @if (t.isFeatured) {
+                <span class="featured-badge">Featured</span>
+              }
+            </p>
+          </li>
+        } @empty {
+          <li class="testimonial-empty">No testimonials yet.</li>
+        }
+      </ul>
+    </section>
+
     <div class="detail-columns">
       <section class="panel hud-frame sessions-panel">
-        <p class="panel-title">Sessions</p>
+        <div class="sessions-heading">
+          <p class="panel-title">Sessions</p>
+          @if (d.sessions.length > 0) {
+            <div class="session-sort" role="group" aria-label="Sort sessions">
+              <span class="session-sort-label">Sort</span>
+              <button
+                type="button"
+                class="sort-chip"
+                [class.active]="sessionSort() === 'date'"
+                (click)="setSessionSort('date')"
+              >
+                Date
+              </button>
+              <button
+                type="button"
+                class="sort-chip"
+                [class.active]="sessionSort() === 'length'"
+                (click)="setSessionSort('length')"
+              >
+                Length
+              </button>
+              <button
+                type="button"
+                class="sort-chip"
+                [class.active]="sessionSort() === 'mistakes'"
+                (click)="setSessionSort('mistakes')"
+              >
+                Mistakes
+              </button>
+            </div>
+          }
+        </div>
         @if (d.sessions.length === 0) {
           <p class="panel-desc">No sessions yet.</p>
         } @else {
           <ul class="session-list">
-            @for (session of d.sessions; track session.sessionId) {
+            @for (session of sortedSessions(); track session.sessionId) {
               <li class="session-row" [class.is-open]="isExpanded(session.sessionId)">
-                <button
-                  type="button"
-                  class="session-toggle"
-                  (click)="toggleSession(session)"
-                  [attr.aria-expanded]="isExpanded(session.sessionId)"
-                >
-                  <span class="session-toggle-main">
-                    <span class="session-chevron" aria-hidden="true">
-                      {{ isExpanded(session.sessionId) ? '▾' : '▸' }}
+                <div class="session-header">
+                  <button
+                    type="button"
+                    class="session-toggle"
+                    (click)="toggleSession(session)"
+                    [attr.aria-expanded]="isExpanded(session.sessionId)"
+                  >
+                    <span class="session-toggle-main">
+                      <span class="session-chevron" aria-hidden="true">
+                        {{ isExpanded(session.sessionId) ? '▾' : '▸' }}
+                      </span>
+                      <span class="session-title">{{ sessionTitle(session) }}</span>
                     </span>
-                    <span class="session-title">{{ sessionTitle(session) }}</span>
-                  </span>
-                  <span class="session-count">{{ mistakeCountLabel(session.mistakes.length) }}</span>
-                </button>
+                    <span class="session-meta">
+                      <span class="session-duration">{{ formatSessionLength(session.durationSeconds) }}</span>
+                      <span class="session-count">{{ mistakeCountLabel(session.mistakes.length) }}</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="session-remove"
+                    (click)="removeSession(session, $event)"
+                    [disabled]="deletingSessionId() === session.sessionId"
+                    [attr.aria-label]="'Remove ' + sessionTitle(session)"
+                    title="Remove session"
+                  >
+                    ×
+                  </button>
+                </div>
 
                 @if (isExpanded(session.sessionId)) {
-                  <div class="session-mistakes">
-                    @if (session.mistakes.length === 0) {
-                      <p class="panel-desc">No mistakes flagged in this session</p>
-                    } @else {
-                      <ul class="mistake-list">
-                        @for (m of session.mistakes; track m.id) {
-                          <li class="mistake-item">
-                            <p class="mistake-text">
-                              {{ mistakeLabel(m) }}
-                              <span class="mistake-time">— {{ formatVideoTime(m.videoTimestamp) }}</span>
-                            </p>
-                          </li>
-                        }
-                      </ul>
-                    }
+                  <div class="session-detail">
+                    <div class="session-section">
+                      <p class="session-section-title">Mistakes</p>
+                      @if (session.mistakes.length === 0) {
+                        <p class="panel-desc">No mistakes flagged in this session.</p>
+                      } @else {
+                        <ul class="mistake-list">
+                          @for (m of session.mistakes; track m.id) {
+                            <li class="mistake-item">
+                              <p class="mistake-text">
+                                {{ mistakeLabel(m) }}
+                                <span class="mistake-time">— {{ formatVideoTime(m.videoTimestamp) }}</span>
+                              </p>
+                            </li>
+                          }
+                        </ul>
+                      }
+                    </div>
+
+                    <div class="session-section">
+                      <p class="session-section-title">Explanations</p>
+                      @if (session.explanations.length === 0) {
+                        <p class="panel-desc">No explanations recorded in this session.</p>
+                      } @else {
+                        <ul class="mistake-list">
+                          @for (exp of session.explanations; track exp.id) {
+                            <li class="mistake-item explanation-item">
+                              <p class="mistake-text">
+                                {{ explanationLabel(exp) }}
+                                <span class="mistake-time">— {{ formatVideoTime(exp.videoTimestamp) }}</span>
+                              </p>
+                            </li>
+                          }
+                        </ul>
+                      }
+                    </div>
                   </div>
                 }
               </li>
@@ -82,48 +212,53 @@
         }
       </section>
 
-      <section class="panel hud-frame top-mistakes-panel">
-        <p class="panel-title">Top Mistakes</p>
-        @if (topMistakesLoading()) {
-          <p class="panel-desc">Finding patterns…</p>
-        } @else if (topMistakesError()) {
-          <p class="panel-desc">{{ topMistakesError() }}</p>
-        } @else if (topMistakes().length === 0) {
-          <p class="panel-desc">
-            No repeated mistakes yet — keep tracking sessions to spot patterns.
-          </p>
-        } @else {
-          <ul class="top-mistake-list">
-            @for (group of topMistakes(); track $index; let i = $index) {
-              <li class="top-mistake-row" [class.is-open]="isGroupExpanded(i)">
-                <button
-                  type="button"
-                  class="top-mistake-toggle"
-                  (click)="toggleGroup(i)"
-                  [attr.aria-expanded]="isGroupExpanded(i)"
-                >
-                  <span class="top-mistake-label">{{ group.label }}</span>
-                  <span class="top-mistake-badge">×{{ group.count }}</span>
-                </button>
-                @if (isGroupExpanded(i)) {
-                  <ul class="top-occurrence-list">
-                    @for (occ of group.occurrences; track $index) {
-                      <li class="top-occurrence">
-                        <span class="top-occurrence-text">
-                          Session {{ occ.session_number ?? '?' }} —
-                          {{ occ.text }}
-                          {{ formatVideoTime(occ.timestamp) }}
-                          · {{ formatSessionDate(occ.session_date) }}
-                        </span>
-                      </li>
-                    }
-                  </ul>
-                }
-              </li>
-            }
-          </ul>
+      <div class="side-column">
+        <section class="panel hud-frame top-mistakes-panel">
+          <p class="panel-title">Top Mistakes</p>
+          @if (topMistakesLoading()) {
+            <p class="panel-desc">Finding patterns…</p>
+          } @else if (topMistakesError()) {
+            <p class="panel-desc">{{ topMistakesError() }}</p>
+          } @else if (topMistakes().length === 0) {
+            <p class="panel-desc">
+              No repeated mistakes yet — keep tracking sessions to spot patterns.
+            </p>
+          } @else {
+            <ul class="top-mistake-list">
+              @for (group of topMistakes(); track $index; let i = $index) {
+                <li class="top-mistake-row" [class.is-open]="isGroupExpanded(i)">
+                  <button
+                    type="button"
+                    class="top-mistake-toggle"
+                    (click)="toggleGroup(i)"
+                    [attr.aria-expanded]="isGroupExpanded(i)"
+                  >
+                    <span class="top-mistake-label">{{ group.label }}</span>
+                    <span class="top-mistake-badge">×{{ group.count }}</span>
+                  </button>
+                  @if (isGroupExpanded(i)) {
+                    <ul class="top-occurrence-list">
+                      @for (occ of group.occurrences; track $index) {
+                        <li class="top-occurrence">
+                          <span class="top-occurrence-text">
+                            {{ formatSessionDate(occ.session_date) }} —
+                            {{ occ.text }}
+                            {{ formatVideoTime(occ.timestamp) }}
+                          </span>
+                        </li>
+                      }
+                    </ul>
+                  }
+                </li>
+              }
+            </ul>
+          }
+        </section>
+
+        @if (playerId(); as pid) {
+          <app-valorant-stats-panel [playerId]="pid" />
         }
-      </section>
+      </div>
     </div>
   }
 </div>

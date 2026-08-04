@@ -1,0 +1,104 @@
+<article
+  #captureRoot
+  class="id-card hud-frame"
+  aria-label="Player profile card"
+>
+  <div class="card-scanline" aria-hidden="true"></div>
+
+  <header class="card-header">
+    <span class="card-avatar" aria-hidden="true">{{ initial(profile.displayName) }}</span>
+    <div class="card-identity">
+      <div class="name-row">
+        <h2 class="card-name">{{ profile.displayName }}</h2>
+        @if (profile.verified) {
+          <span class="verified-badge" title="Verified Valorant account">Verified</span>
+        }
+      </div>
+      <p class="tenure">{{ formatTenure(profile.trainingSince) }}</p>
+    </div>
+
+    @if (profile.valorant; as val) {
+      @if (val.linked && val.rank; as rank) {
+        <div class="rank-chip" title="Current Valorant rank">
+          @if (rank.icon) {
+            <img
+              class="rank-icon"
+              [src]="rank.icon"
+              [alt]="rank.tier ?? 'Rank'"
+              crossorigin="anonymous"
+            />
+          }
+          <div class="rank-copy">
+            <p class="rank-tier">{{ rank.tier ?? 'Unranked' }}</p>
+            @if (formatRr(rank.rr)) {
+              <p class="rank-rr">{{ formatRr(rank.rr) }}</p>
+            }
+          </div>
+        </div>
+      }
+    }
+  </header>
+
+  <div class="card-stats">
+    <div class="card-stat">
+      <p class="stat-label">Sessions</p>
+      <p class="stat-value">{{ profile.sessionCount }}</p>
+    </div>
+    <div class="card-stat">
+      <p class="stat-label">Training time</p>
+      <p class="stat-value">{{ formatTrainingTime(profile.trainingSeconds) }}</p>
+    </div>
+    @if (profile.valorant; as val) {
+      @if (val.linked && val.performance; as perf) {
+        <div class="card-stat">
+          <p class="stat-label">K/D</p>
+          <p class="stat-value">{{ formatRatio(perf.kd) }}</p>
+        </div>
+        <div class="card-stat">
+          <p class="stat-label">Win rate</p>
+          <p class="stat-value">{{ formatPercent(perf.win_rate) }}</p>
+        </div>
+      }
+    }
+  </div>
+
+  @if (profile.topSkills.length > 0) {
+    <section class="card-section">
+      <p class="section-label">Top skills</p>
+      <div class="skill-badges">
+        @for (skill of profile.topSkills; track skill.tag) {
+          <span class="skill-badge">
+            {{ skill.tag }}
+            <span class="skill-count">×{{ skill.count }}</span>
+          </span>
+        }
+      </div>
+    </section>
+  }
+
+  <section class="card-section">
+    <p class="section-label">Featured testimonials</p>
+    @if (featured.length === 0) {
+      <p class="section-empty">{{ emptyFeaturedHint }}</p>
+    } @else {
+      <ul class="featured-list">
+        @for (t of featured; track t.id) {
+          <li class="featured-item">
+            <p class="featured-text">“{{ t.text }}”</p>
+            <p class="featured-meta">— {{ t.coachName }}</p>
+          </li>
+        }
+      </ul>
+    }
+  </section>
+
+  @if (qrDataUrl) {
+    <footer class="card-qr">
+      <img class="qr-image" [src]="qrDataUrl" alt="QR code linking to this public profile" />
+      <div class="qr-copy">
+        <p class="qr-label">Scan to view</p>
+        <p class="qr-brand">Elusive</p>
+      </div>
+    </footer>
+  }
+</article>

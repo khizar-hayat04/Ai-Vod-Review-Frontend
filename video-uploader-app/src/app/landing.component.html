@@ -1,17 +1,5 @@
 <div class="landing-shell">
-  <header class="brand-header">
-    <span class="brand-mark">AI-VOD-REVIEW</span>
-
-    <nav class="auth-nav">
-      @if (isLoggedIn()) {
-        <span class="user-tag">{{ profile()?.display_name }}</span>
-        <button type="button" class="nav-link" (click)="logout()">Log out</button>
-      } @else {
-        <a routerLink="/login" class="nav-link">Log in</a>
-        <a routerLink="/signup" class="nav-link">Sign up</a>
-      }
-    </nav>
-  </header>
+  <app-header />
 
   <section class="hero">
     <h1>Review Gameplay.<br>Together.</h1>
@@ -19,6 +7,44 @@
       Coaches and players collaborate on VOD review in real time —
       upload, annotate, and improve.
     </p>
+    <div class="start-btn-wrap">
+      <svg class="start-btn-filters" aria-hidden="true" focusable="false">
+        <defs>
+          <filter
+            id="landingStartBtnFilter"
+            filterUnits="objectBoundingBox"
+            x="-20%"
+            y="-20%"
+            width="140%"
+            height="140%"
+          >
+            <feTurbulence
+              #startBtnTurbulence
+              type="turbulence"
+              numOctaves="2"
+              baseFrequency="0"
+              result="turbulence"
+            />
+            <feDisplacementMap
+              #startBtnDisplacement
+              in2="turbulence"
+              in="SourceGraphic"
+              scale="1"
+              xChannelSelector="R"
+              yChannelSelector="G"
+            />
+          </filter>
+        </defs>
+      </svg>
+      <button
+        type="button"
+        class="start-btn"
+        style="filter: url(#landingStartBtnFilter)"
+        (click)="letsStart()"
+      >
+        <span class="start-btn-label">Let's Start</span>
+      </button>
+    </div>
   </section>
 
   @if (readyReview(); as ready) {
@@ -32,27 +58,4 @@
       </div>
     </div>
   }
-
-  <section class="role-select">
-    @if (!isLoggedIn() || isCoach()) {
-      <a routerLink="/host" class="role-card hud-frame">
-        <span class="role-index">01</span>
-        <span class="role-title">HOST</span>
-        <span class="role-desc">Start a session and review incoming footage</span>
-      </a>
-      <a routerLink="/workspace" class="role-card hud-frame">
-        <span class="role-index">02</span>
-        <span class="role-title">WORKSPACE</span>
-        <span class="role-desc">Students, private notes, and review history</span>
-      </a>
-    }
-
-    @if (!isLoggedIn() || isPlayer()) {
-      <a routerLink="/guest" class="role-card hud-frame">
-        <span class="role-index">{{ isLoggedIn() && isPlayer() ? '01' : '03' }}</span>
-        <span class="role-title">GUEST</span>
-        <span class="role-desc">Upload your gameplay for coach review</span>
-      </a>
-    }
-  </section>
 </div>

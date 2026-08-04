@@ -1,8 +1,6 @@
 <div class="solo-waiting-shell">
-  <header class="brand-header">
-    <a routerLink="/" class="brand-mark">AI-VOD-REVIEW</a>
-    <span class="eyebrow">SOLO REVIEW</span>
-  </header>
+  <app-header />
+  <p class="session-mode-label">SOLO REVIEW</p>
 
   @if (loading()) {
     <p class="status-label">Loading…</p>
@@ -10,7 +8,7 @@
     <section class="state-panel hud-frame">
       <p class="state-title">Unable to open waiting room</p>
       <p class="state-desc">{{ error() }}</p>
-      <a routerLink="/guest" class="btn-primary">Back</a>
+      <a routerLink="/my-coaches" class="btn-primary">Back</a>
     </section>
   } @else {
     <div class="status-overlay" role="status" aria-live="polite">

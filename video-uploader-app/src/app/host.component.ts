@@ -19,6 +19,7 @@ import { SessionsService } from './sessions/sessions.service';
 import { SessionSyncService } from './sessions/session-sync.service';
 import { ReviewSession, SessionStatus, SessionType } from './sessions/session.model';
 import { API_BASE_URL } from './api.config';
+import { AppHeaderComponent } from './shared/app-header/app-header.component';
 
 type HostStep = 'choose-mode' | 'choose-record-path' | 'session';
 
@@ -31,7 +32,7 @@ const QUICK_MESSAGES = [
 @Component({
   selector: 'app-host',
   standalone: true,
-  imports: [CommonModule, VideoSkeletonComponent],
+  imports: [CommonModule, VideoSkeletonComponent, AppHeaderComponent],
   templateUrl: './host.component.html',
   styleUrl: './host.component.css',
 })
@@ -139,6 +140,11 @@ export class HostComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
+  /** Direct-join live room — no upload or accept step. */
+  chooseStreamReview(): void {
+    void this.createStreamReviewSession();
+  }
+
   backToModeChoice(): void {
     if (this.creating || this.uploadingSolo()) return;
     this.hostStep.set('choose-mode');
@@ -177,7 +183,7 @@ export class HostComponent implements OnInit, OnDestroy {
     formData.append('file', this.selectedSoloFile);
 
     this.soloUploadSub = this.http
-      .post<{ filename?: string }>(
+      .post<{ filename?: string; url?: string; video_url?: string }>(
         `${this.apiBaseUrl}/sessions/${sessionId}/upload`,
         formData,
         { reportProgress: true, observe: 'events' }
@@ -190,12 +196,15 @@ export class HostComponent implements OnInit, OnDestroy {
         })
       )
       .subscribe({
-        next: (event: HttpEvent<{ filename?: string }>) => {
+        next: (event: HttpEvent<{ filename?: string; url?: string; video_url?: string }>) => {
           if (event.type === HttpEventType.UploadProgress && event.total) {
             this.soloUploadProgress.set(Math.round((event.loaded / event.total) * 100));
             this.cdr.markForCheck();
           } else if (event.type === HttpEventType.Response) {
-            void this.finishSoloCoachUpload(sessionId, event.body?.filename);
+            void this.finishSoloCoachUpload(
+              sessionId,
+              event.body?.video_url || event.body?.url || event.body?.filename
+            );
           }
         },
         error: (err) => {
@@ -212,19 +221,25 @@ export class HostComponent implements OnInit, OnDestroy {
 
   private async finishSoloCoachUpload(
     sessionId: string,
-    filename: string | undefined
+    videoUrlOrFilename: string | undefined
   ): Promise<void> {
     this.soloUploadSub = null;
-    if (!filename) {
+    if (!videoUrlOrFilename) {
       this.uploadingSolo.set(false);
-      this.errorMessage = 'Upload succeeded but the server did not return a filename.';
+      this.errorMessage = 'Upload succeeded but the server did not return a video URL.';
       this.cdr.markForCheck();
       return;
     }
 
-    const videoUrl = `${this.apiBaseUrl}/sessions/${sessionId}/video/${filename}`;
+    const videoUrl = videoUrlOrFilename.startsWith('http')
+      ? videoUrlOrFilename
+      : `${this.apiBaseUrl}/sessions/${sessionId}/video/${videoUrlOrFilename}`;
     try {
-      const updated = await this.sessions.markCoachSoloUploadComplete({ sessionId, videoUrl });
+      const updated = await this.sessions.markCoachSoloUploadComplete({
+        sessionId,
+        videoUrl,
+        durationSeconds: this.videoDurationSec(),
+      });
       this.session.set(updated);
       await this.teardownLobby();
       await this.router.navigate(['/session', sessionId, 'host-live']);
@@ -268,6 +283,44 @@ export class HostComponent implements OnInit, OnDestroy {
       console.error('Failed to create session', err);
       this.errorMessage = 'Could not create a session. Check the backend connection and try again.';
       this.soloEntry.set(null);
+    } finally {
+      this.creating = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /**
+   * stream_review: create as live, share the watch link, go straight to host-live.
+   */
+  private async createStreamReviewSession(): Promise<void> {
+    const user = this.auth.user();
+    if (!user) {
+      this.errorMessage = 'You must be logged in to create a session.';
+      return;
+    }
+
+    this.creating = true;
+    this.declinedNotice = false;
+    this.errorMessage = '';
+    this.cdr.markForCheck();
+
+    try {
+      const created = await this.sessions.createSession(user.id, 'stream_review');
+
+      // Align Flask session id (voice room / future media use the same id).
+      await firstValueFrom(
+        this.http.post<{ session_id: string }>(`${this.apiBaseUrl}/sessions`, {
+          session_id: created.id,
+        })
+      );
+
+      this.sessionId = created.id;
+      this.shareLink = `${window.location.origin}/session/${created.id}/watch`;
+      this.session.set(created);
+      await this.router.navigate(['/session', created.id, 'host-live']);
+    } catch (err) {
+      console.error('Failed to create stream review session', err);
+      this.errorMessage = 'Could not create a session. Check the backend connection and try again.';
     } finally {
       this.creating = false;
       this.cdr.markForCheck();

@@ -1,12 +1,12 @@
 <div class="host-shell">
-  <header class="brand-header">AI-VOD-REVIEW</header>
+  <app-header />
 
   <section class="page-hero">
     <p class="eyebrow">HOST VIEW</p>
     <h1>Collaborative Video Review</h1>
     <p class="subtext">
-      Start a live session with a player, or record a solo review from a shared
-      upload link or a video on your PC.
+      Start a live VOD review, record a solo review, or jump into a stream review
+      with no upload step.
     </p>
   </section>
 
@@ -37,6 +37,18 @@
             Solo async review — get a player upload link, or upload a VOD yourself.
           </span>
         </button>
+        <button
+          type="button"
+          class="mode-card hud-frame"
+          (click)="chooseStreamReview()"
+          [disabled]="creating"
+        >
+          <span class="mode-index">03</span>
+          <span class="mode-title">Stream Review</span>
+          <span class="mode-desc">
+            Review your player's live gameplay replay together, no upload needed.
+          </span>
+        </button>
       </div>
       <p *ngIf="creating" class="status-hint">Creating session…</p>
       <p *ngIf="declinedNotice" class="confirm-message">Session cancelled</p>
@@ -57,7 +69,7 @@
           <span class="mode-index">A</span>
           <span class="mode-title">Share upload link</span>
           <span class="mode-desc">
-            Player uploads via the guest link. You start the solo review when the video is ready.
+            Player uploads via the share link. You start the solo review when the video is ready.
           </span>
         </button>
         <button

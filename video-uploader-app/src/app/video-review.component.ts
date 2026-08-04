@@ -1,6 +1,6 @@
 import {
   Component, Input, ViewChild, ElementRef, AfterViewInit,
-  OnDestroy, ChangeDetectorRef, HostListener, inject
+  OnDestroy, OnChanges, SimpleChanges, ChangeDetectorRef, HostListener, inject
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -10,6 +10,9 @@ import { SessionSyncEvent } from './sessions/session-sync.model';
 import { ExplanationsService, ExplanationRow, explanationDisplayTitle } from './sessions/explanations.service';
 import { ExplanationDrawEventPayload } from './sessions/explanation.model';
 import { SessionNotesService } from './sessions/session-notes.service';
+import { SessionsService } from './sessions/sessions.service';
+import { RecurringMistakesService } from './sessions/recurring-mistakes.service';
+import { RecurringMistakeMatch } from './sessions/recurring-mistake.model';
 import { AuthService } from './auth/auth.service';
 import { VoiceSessionService } from './voice/voice-session.service';
 import { API_BASE_URL } from './api.config';
@@ -19,7 +22,14 @@ type FlagCategory = 'mistake' | 'good_play' | 'question';
 type AnnotationFilter = 'all' | FlagCategory;
 interface DrawPoint { x: number; y: number; }
 interface Stroke { tool: DrawTool; points: DrawPoint[]; color: string; }
-interface Note { id: string; timestamp: number; text: string; category: FlagCategory; }
+interface Note {
+  id: string;
+  timestamp: number;
+  text: string;
+  category: FlagCategory;
+  /** Past sessions (workspace numbering) with a similar mistake. */
+  priorSessionNumbers?: number[];
+}
 interface Flag { id: string; timestamp: number; category: FlagCategory; }
 interface AnnotationItem {
   id: string;
@@ -27,6 +37,12 @@ interface AnnotationItem {
   text: string;
   category: FlagCategory;
   kind: 'note' | 'flag';
+  priorSessionNumbers?: number[];
+}
+interface RecurringAlertState {
+  label: string;
+  sessionsLabel: string;
+  patternKey: string;
 }
 
 @Component({
@@ -36,16 +52,46 @@ interface AnnotationItem {
   templateUrl: './video-review.component.html',
   styleUrl: './video-review.component.css'
 })
-export class VideoReviewComponent implements AfterViewInit, OnDestroy {
-  @Input({ required: true }) videoUrl!: SafeResourceUrl;
+export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges {
+  /** VOD source. Omit when feeding a live MediaStream instead. */
+  @Input() videoUrl: SafeResourceUrl | null = null;
+  /**
+   * Live screen-share (or other) MediaStream. When set, bound via srcObject
+   * instead of [src]=videoUrl — same player chrome, live source.
+   */
+  @Input() mediaStream: MediaStream | null = null;
+  /**
+   * Live unseekable phase (stream_review): wall-clock elapsed timestamps,
+   * seek/frame-step/loop/speed locked — same idea as live mirrored watch.
+   */
+  @Input() liveStreamMode = false;
+  /**
+   * Parent already owns the Realtime sync channel (e.g. stream_review lobby).
+   * Still broadcasts when syncSessionId is set; skips join/leave.
+   */
+  @Input() externalSync = false;
+  /** Hide the built-in VOD screen-share control (stream_review has its own). */
+  @Input() hideBuiltInScreenShare = false;
   /** When set, coach actions are broadcast on session:{id} for the player watch view. */
   @Input() syncSessionId: string | null = null;
+  /** Optional — if omitted, loaded from the session row via syncSessionId. */
+  @Input() coachId: string | null = null;
+  @Input() playerId: string | null = null;
 
   private readonly sessionSync = inject(SessionSyncService);
   private readonly voice = inject(VoiceSessionService);
   private readonly explanations = inject(ExplanationsService);
   private readonly sessionNotes = inject(SessionNotesService);
+  private readonly sessions = inject(SessionsService);
+  private readonly recurringMistakes = inject(RecurringMistakesService);
   private readonly auth = inject(AuthService);
+
+  /** Resolved pair ids used for recurring-check (inputs or session lookup). */
+  private resolvedCoachId: string | null = null;
+  private resolvedPlayerId: string | null = null;
+  /** Session-scoped suppress list for pause/banner (does not hide badges). */
+  private readonly suppressedRecurringKeys = new Set<string>();
+  recurringAlert: RecurringAlertState | null = null;
 
   /**
    * Mic mute control only on live host sessions, and only after Daily voice is joined.
@@ -54,6 +100,17 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy {
   readonly showVoiceMic = () =>
     this.voice.enabled && !!this.syncSessionId && this.voice.isJoined();
   readonly voiceMicMuted = this.voice.micMuted;
+
+  /** Screen share rides on the same live Daily call as the mic. */
+  readonly showScreenShare = () =>
+    this.voice.enabled &&
+    !!this.syncSessionId &&
+    this.voice.isJoined() &&
+    this.voice.supportsScreenShare &&
+    !this.hideBuiltInScreenShare &&
+    !this.liveStreamMode;
+  readonly screenSharing = this.voice.isScreenSharing;
+  readonly screenShareError = this.voice.screenShareError;
   /** Player pressed "Ask a question" — shown briefly on the coach live view. */
   playerAskingQuestion = false;
   private askingQuestionTimer: ReturnType<typeof setTimeout> | null = null;
@@ -188,7 +245,24 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy {
   private rateBeforeSpaceHold = 1;
   private readonly spaceHoldMs = 200;
 
+  /** Wall-clock origin for liveStreamMode note/flag timestamps. */
+  private liveEpochMs: number | null = null;
+  private liveTickTimer: ReturnType<typeof setInterval> | null = null;
+  private boundMediaStream: MediaStream | null = null;
+
   constructor(private cdr: ChangeDetectorRef) {}
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['mediaStream'] && this.videoElRef) {
+      this.applyMediaStream(this.mediaStream);
+    }
+    if (changes['coachId'] && this.coachId?.trim()) {
+      this.resolvedCoachId = this.coachId.trim();
+    }
+    if (changes['playerId'] && this.playerId?.trim()) {
+      this.resolvedPlayerId = this.playerId.trim();
+    }
+  }
 
   ngAfterViewInit(): void {
     const canvas = this.canvasElRef.nativeElement;
@@ -209,19 +283,30 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy {
     // Initial update
     setTimeout(() => this.updateControlsHeight(), 50);
 
+    if (this.mediaStream) {
+      this.applyMediaStream(this.mediaStream);
+    }
+
     if (this.syncSessionId) {
-      void this.sessionSync
-        .joinBroadcaster(this.syncSessionId, (event) => this.onInboundSync(event))
-        .catch((err) => {
-          console.error('Failed to join session sync channel', err);
-        });
+      if (!this.externalSync) {
+        void this.sessionSync
+          .joinBroadcaster(this.syncSessionId, (event) => this.onInboundSync(event))
+          .catch((err) => {
+            console.error('Failed to join session sync channel', err);
+          });
+      }
+      void this.resolvePairIds().then(() => {
+        if (this.syncSessionId) {
+          void this.loadSessionNotes(this.syncSessionId);
+        }
+      });
       void this.loadExplanationMarkers(this.syncSessionId);
-      void this.loadSessionNotes(this.syncSessionId);
     }
   }
 
   ngOnDestroy(): void {
     this.hideExplanationMarkerTooltip();
+    this.stopLiveClock();
     this.resizeObserver?.disconnect();
     document.removeEventListener('fullscreenchange', this.onFullscreenChange);
     this.controlsResizeObserver?.disconnect();
@@ -234,7 +319,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy {
     }
     void this.resetExplanationState();
     try { window.removeEventListener('resize', this.updateControlsHeight); } catch {}
-    if (this.syncSessionId) {
+    if (this.syncSessionId && !this.externalSync) {
       void this.sessionSync.leave();
     }
   }
@@ -509,16 +594,153 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy {
     return 'Save failed — see console for details';
   }
 
+  /** Expose the main <video> for stream_review canvas capture. */
+  getVideoElement(): HTMLVideoElement | null {
+    return this.videoElRef?.nativeElement ?? null;
+  }
+
   private onInboundSync(event: SessionSyncEvent): void {
-    if (event.type !== 'asking_question') return;
-    this.playerAskingQuestion = true;
-    this.cdr.markForCheck();
-    if (this.askingQuestionTimer != null) clearTimeout(this.askingQuestionTimer);
-    this.askingQuestionTimer = setTimeout(() => {
-      this.playerAskingQuestion = false;
-      this.askingQuestionTimer = null;
+    this.applyRemoteSync(event);
+  }
+
+  /** Apply inbound sync (asking_question, draw/zoom/notes). Used by externalSync parents. */
+  applyRemoteSync(event: SessionSyncEvent): void {
+    if (event.type === 'asking_question') {
+      this.playerAskingQuestion = true;
       this.cdr.markForCheck();
-    }, 8000);
+      if (this.askingQuestionTimer != null) clearTimeout(this.askingQuestionTimer);
+      this.askingQuestionTimer = setTimeout(() => {
+        this.playerAskingQuestion = false;
+        this.askingQuestionTimer = null;
+        this.cdr.markForCheck();
+      }, 8000);
+      return;
+    }
+
+    switch (event.type) {
+      case 'draw':
+        this.strokes = [
+          ...this.strokes,
+          { tool: event.tool, color: event.color, points: event.points },
+        ];
+        this.redoStack = [];
+        this.redrawStrokes();
+        break;
+      case 'draw_undo': {
+        const last = this.strokes.pop();
+        if (last) this.redoStack.push(last);
+        this.strokes = [...this.strokes];
+        this.redrawStrokes();
+        break;
+      }
+      case 'draw_redo': {
+        const restored = this.redoStack.pop();
+        if (restored) this.strokes = [...this.strokes, restored];
+        this.redrawStrokes();
+        break;
+      }
+      case 'draw_clear':
+        this.strokes = [];
+        this.redoStack = [];
+        this.redrawStrokes();
+        break;
+      case 'zoom':
+        this.zoomScale = event.scale;
+        this.zoomOffsetX = event.originX;
+        this.zoomOffsetY = event.originY;
+        this.isZoomed = event.scale !== 1;
+        break;
+      case 'zoom_reset':
+        this.zoomScale = 1;
+        this.zoomOffsetX = 0;
+        this.zoomOffsetY = 0;
+        this.isZoomed = false;
+        break;
+      case 'note_added': {
+        if (this.notes.some((n) => n.id === event.id) || this.flags.some((f) => f.id === event.id)) {
+          break;
+        }
+        if (event.kind === 'flag' || !event.text) {
+          this.flags = [
+            ...this.flags,
+            { id: event.id, timestamp: event.timestamp, category: event.category },
+          ];
+        } else {
+          this.notes = [
+            ...this.notes,
+            {
+              id: event.id,
+              timestamp: event.timestamp,
+              text: event.text,
+              category: event.category,
+            },
+          ];
+        }
+        this.syncAnnotations();
+        break;
+      }
+      case 'note_deleted':
+        this.notes = this.notes.filter((n) => n.id !== event.id);
+        this.flags = this.flags.filter((f) => f.id !== event.id);
+        this.syncAnnotations();
+        break;
+      default:
+        break;
+    }
+    this.cdr.markForCheck();
+  }
+
+  private applyMediaStream(stream: MediaStream | null): void {
+    const el = this.videoElRef?.nativeElement;
+    if (!el) return;
+    if (stream === this.boundMediaStream) return;
+
+    if (stream) {
+      el.removeAttribute('src');
+      el.srcObject = stream;
+      el.muted = true;
+      el.playsInline = true;
+      this.boundMediaStream = stream;
+      if (this.liveStreamMode) {
+        this.startLiveClock();
+      }
+      void el.play().then(() => {
+        this.isPlaying = true;
+        this.cdr.markForCheck();
+      }).catch(() => {
+        /* autoplay may need a gesture; muted usually allows it */
+      });
+    } else {
+      el.srcObject = null;
+      this.boundMediaStream = null;
+      if (this.liveStreamMode) {
+        this.stopLiveClock();
+      }
+    }
+    this.syncCanvasSize();
+    this.cdr.markForCheck();
+  }
+
+  private startLiveClock(): void {
+    if (this.liveEpochMs == null) {
+      this.liveEpochMs = performance.now();
+    }
+    if (this.liveTickTimer != null) return;
+    this.liveTickTimer = setInterval(() => {
+      if (this.liveEpochMs == null) return;
+      this.currentTime = (performance.now() - this.liveEpochMs) / 1000;
+      // Grow duration so flag/note markers can position along the bar.
+      this.duration = Math.max(this.duration, this.currentTime);
+      this.isPlaying = true;
+      this.cdr.markForCheck();
+    }, 250);
+  }
+
+  private stopLiveClock(): void {
+    if (this.liveTickTimer != null) {
+      clearInterval(this.liveTickTimer);
+      this.liveTickTimer = null;
+    }
   }
 
   updateControlsHeight = () => {
@@ -609,6 +831,10 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy {
   }
   onPlay() {
     this.isPlaying = true;
+    if (this.liveStreamMode) {
+      this.cdr.markForCheck();
+      return;
+    }
     this.loopLastTime = this.videoElRef.nativeElement.currentTime;
     this.startLoopMonitor();
     this.broadcastSync({
@@ -619,6 +845,14 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy {
     this.cdr.markForCheck();
   }
   onPause() {
+    if (this.liveStreamMode) {
+      // Keep the live feed playing — pause isn't meaningful for screen share.
+      const video = this.videoElRef?.nativeElement;
+      if (video?.paused) void video.play().catch(() => undefined);
+      this.isPlaying = true;
+      this.cdr.markForCheck();
+      return;
+    }
     this.isPlaying = false;
     this.stopLoopMonitor();
     this.broadcastSync({
@@ -629,20 +863,35 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy {
     this.cdr.markForCheck();
   }
   onTimeUpdate() {
+    if (this.liveStreamMode) return;
     this.currentTime = this.videoElRef.nativeElement.currentTime;
     this.cdr.markForCheck();
   }
   onLoadedMetadata() {
-    this.duration = this.videoElRef.nativeElement.duration;
+    if (this.liveStreamMode) {
+      this.startLiveClock();
+      this.cdr.markForCheck();
+      return;
+    }
+    const d = this.videoElRef.nativeElement.duration;
+    this.duration = Number.isFinite(d) ? d : 0;
+    if (this.syncSessionId && Number.isFinite(d) && d > 0) {
+      void this.sessions.saveDurationIfMissing(this.syncSessionId, this.duration);
+    }
     this.cdr.markForCheck();
   }
   seekTo(seconds: number) {
+    if (this.liveStreamMode) return;
     this.videoElRef.nativeElement.currentTime = seconds;
     this.currentTime = seconds;
     this.broadcastSync({ type: 'seek', currentTime: seconds });
   }
-  onSeekBarInput(event: Event) { this.seekTo(+(event.target as HTMLInputElement).value); }
+  onSeekBarInput(event: Event) {
+    if (this.liveStreamMode) return;
+    this.seekTo(+(event.target as HTMLInputElement).value);
+  }
   setPlaybackRate(rate: number) {
+    if (this.liveStreamMode) return;
     this.playbackRate = rate;
     this.videoElRef.nativeElement.playbackRate = rate;
     this.broadcastSync({ type: 'speed', rate });
@@ -679,12 +928,46 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy {
     this.voice.toggleLocalAudio();
     this.cdr.markForCheck();
   }
+  /**
+   * Pause the VOD, then share the screen. Pausing goes through the normal
+   * video.pause() path, so onPause() broadcasts the stop to the player and both
+   * sides freeze together. Stopping the share deliberately leaves the VOD
+   * paused — the coach resumes playback themselves.
+   */
+  toggleScreenShare(event?: MouseEvent): void {
+    if (event) event.stopPropagation();
+    if (!this.showScreenShare()) return;
+
+    if (this.voice.isScreenSharing()) {
+      this.voice.stopScreenShare();
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const video = this.videoElRef?.nativeElement;
+    if (video) {
+      if (!video.paused) {
+        video.pause();
+      } else {
+        // Already paused — still push the freeze so a desynced player catches up.
+        this.broadcastSync({
+          type: 'playback',
+          playing: false,
+          currentTime: video.currentTime,
+        });
+      }
+    }
+    this.voice.startScreenShare();
+    this.cdr.markForCheck();
+  }
+
   toggleVolumeSlider(event?: MouseEvent) {
     if (event) event.stopPropagation();
     this.showVolumeSlider = !this.showVolumeSlider;
     this.cdr.markForCheck();
   }
   stepFrame(direction: 1 | -1) {
+    if (this.liveStreamMode) return;
     const video = this.videoElRef.nativeElement;
     video.pause();
     const FRAME_DURATION = 1 / 30;
@@ -1276,21 +1559,136 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy {
     this.syncAnnotations();
     this.newNoteText = '';
     this.lastAnnotationMessage = `Added note at ${this.formatTime(newNote.timestamp)}`;
+    this.cdr.markForCheck();
+    void this.finalizeNoteAdd(newNote);
+  }
+
+  dismissRecurringAlert(): void {
+    this.recurringAlert = null;
+    this.cdr.markForCheck();
+  }
+
+  suppressRecurringAlert(): void {
+    const alert = this.recurringAlert;
+    if (alert) {
+      this.suppressedRecurringKeys.add(alert.patternKey);
+    }
+    this.recurringAlert = null;
+    this.cdr.markForCheck();
+  }
+
+  historyBadgeLabel(numbers: number[] | undefined): string {
+    if (!numbers?.length) return '';
+    return numbers.map((n) => `Session ${n}`).join(', ');
+  }
+
+  private async finalizeNoteAdd(note: Note): Promise<void> {
+    await this.persistSessionNote({
+      id: note.id,
+      category: note.category,
+      text: note.text,
+      videoTimestamp: note.timestamp,
+    });
+
+    let priorSessions: { sessionNumber: number }[] | undefined;
+    if (note.category === 'mistake') {
+      const match = await this.runRecurringCheck(note.text);
+      if (match?.recurring && match.priorSessions.length) {
+        const numbers = match.priorSessions
+          .map((s) => s.sessionNumber)
+          .filter((n): n is number => typeof n === 'number');
+        priorSessions = numbers.map((sessionNumber) => ({ sessionNumber }));
+        this.patchNotePriorSessions(note.id, numbers);
+        this.maybeShowRecurringAlert(match);
+      }
+    }
+
     this.broadcastSync({
       type: 'note_added',
-      id: newNote.id,
-      timestamp: newNote.timestamp,
-      category: newNote.category,
-      text: newNote.text,
+      id: note.id,
+      timestamp: note.timestamp,
+      category: note.category,
+      text: note.text,
       kind: 'note',
-    });
-    void this.persistSessionNote({
-      id: newNote.id,
-      category: newNote.category,
-      text: newNote.text,
-      videoTimestamp: newNote.timestamp,
+      priorSessions,
     });
     this.cdr.markForCheck();
+  }
+
+  private async resolvePairIds(): Promise<void> {
+    if (this.coachId?.trim()) this.resolvedCoachId = this.coachId.trim();
+    if (this.playerId?.trim()) this.resolvedPlayerId = this.playerId.trim();
+    if (!this.resolvedCoachId) {
+      this.resolvedCoachId = this.auth.user()?.id || null;
+    }
+    if (this.resolvedCoachId && this.resolvedPlayerId) return;
+    if (!this.syncSessionId) return;
+    try {
+      const session = await this.sessions.getSession(this.syncSessionId);
+      if (!session) return;
+      this.resolvedCoachId = this.resolvedCoachId || session.coach_id || null;
+      this.resolvedPlayerId = this.resolvedPlayerId || session.player_id || null;
+    } catch (err) {
+      console.warn('[recurring] failed to resolve coach/player ids', err);
+    }
+  }
+
+  private async runRecurringCheck(text: string): Promise<RecurringMistakeMatch | null> {
+    await this.resolvePairIds();
+    const coachId = this.resolvedCoachId;
+    const playerId = this.resolvedPlayerId;
+    const sessionId = this.syncSessionId;
+    if (!coachId || !playerId || !sessionId || !text.trim()) return null;
+    try {
+      return await this.recurringMistakes.checkRecurringMistake(text, {
+        coachId,
+        playerId,
+        currentSessionId: sessionId,
+      });
+    } catch (err) {
+      console.warn('[recurring] check failed', err);
+      return null;
+    }
+  }
+
+  private patchNotePriorSessions(noteId: string, numbers: number[]): void {
+    this.notes = this.notes.map((n) =>
+      n.id === noteId ? { ...n, priorSessionNumbers: numbers } : n
+    );
+    this.syncAnnotations();
+  }
+
+  private maybeShowRecurringAlert(match: RecurringMistakeMatch): void {
+    const sessionsLabel = this.recurringMistakes.formatPriorSessionsLabel(
+      match.priorSessions
+    );
+    if (!sessionsLabel) return;
+    const patternKey = (match.label || '').trim().toLowerCase();
+    if (!patternKey || this.suppressedRecurringKeys.has(patternKey)) return;
+
+    this.pauseForRecurringAlert();
+    this.recurringAlert = {
+      label: match.label || 'Mistake',
+      sessionsLabel,
+      patternKey,
+    };
+  }
+
+  private pauseForRecurringAlert(): void {
+    // Live screen-share feed auto-resumes on pause — banner still shows for the coach.
+    if (this.liveStreamMode) return;
+    const video = this.videoElRef?.nativeElement;
+    if (!video) return;
+    if (!video.paused) {
+      video.pause();
+    } else {
+      this.broadcastSync({
+        type: 'playback',
+        playing: false,
+        currentTime: video.currentTime,
+      });
+    }
+    this.isPlaying = false;
   }
   removeNote(id: string) {
     this.notes = this.notes.filter(n => n.id !== id);
@@ -1402,8 +1800,48 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy {
       this.flags = flags.sort((a, b) => a.timestamp - b.timestamp);
       this.syncAnnotations();
       this.cdr.markForCheck();
+      await this.enrichNotesWithRecurringHistory();
     } catch (err) {
       console.error('[session_notes] failed to load', err);
+    }
+  }
+
+  /** Attach historical session badges without triggering the coach banner. */
+  private async enrichNotesWithRecurringHistory(): Promise<void> {
+    await this.resolvePairIds();
+    const coachId = this.resolvedCoachId;
+    const playerId = this.resolvedPlayerId;
+    const sessionId = this.syncSessionId;
+    if (!coachId || !playerId || !sessionId) return;
+
+    const mistakeTexts = this.notes
+      .filter((n) => n.category === 'mistake' && n.text.trim())
+      .map((n) => n.text);
+    if (mistakeTexts.length === 0) return;
+
+    try {
+      const matches = await this.recurringMistakes.checkRecurringMistakesBatch(
+        mistakeTexts,
+        { coachId, playerId, currentSessionId: sessionId }
+      );
+      let changed = false;
+      this.notes = this.notes.map((n) => {
+        if (n.category !== 'mistake') return n;
+        const match = matches.get(n.text);
+        if (!match?.recurring) return n;
+        const numbers = match.priorSessions
+          .map((s) => s.sessionNumber)
+          .filter((num): num is number => typeof num === 'number');
+        if (!numbers.length) return n;
+        changed = true;
+        return { ...n, priorSessionNumbers: numbers };
+      });
+      if (changed) {
+        this.syncAnnotations();
+        this.cdr.markForCheck();
+      }
+    } catch (err) {
+      console.warn('[recurring] hydrate enrich failed', err);
     }
   }
 
@@ -1514,14 +1952,15 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy {
       timestamp: n.timestamp,
       text: n.text || '',
       category: n.category,
-      kind: 'note',
+      kind: 'note' as const,
+      priorSessionNumbers: n.priorSessionNumbers,
     }));
     const flagItems: AnnotationItem[] = this.flags.map((f) => ({
       id: f.id,
       timestamp: f.timestamp,
       text: '',
       category: f.category,
-      kind: 'flag',
+      kind: 'flag' as const,
     }));
     this.annotationItems = [...noteItems, ...flagItems].sort((a, b) => a.timestamp - b.timestamp);
   }

@@ -80,7 +80,7 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
     formData.append('file', this.selectedFile);
 
     this.uploadSub = this.http
-      .post<{ message?: string; filename?: string }>(
+      .post<{ message?: string; filename?: string; url?: string; video_url?: string }>(
         `${this.apiBaseUrl}/sessions/${sessionId}/upload`,
         formData,
         { reportProgress: true, observe: 'events' }
@@ -93,12 +93,16 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
         })
       )
       .subscribe({
-        next: (event: HttpEvent<{ message?: string; filename?: string }>) => {
+        next: (event: HttpEvent<{ message?: string; filename?: string; url?: string; video_url?: string }>) => {
           if (event.type === HttpEventType.UploadProgress && event.total) {
             this.uploadProgress = Math.round((event.loaded / event.total) * 100);
             this.cdr.markForCheck();
           } else if (event.type === HttpEventType.Response) {
-            void this.finishUpload(sessionId, user.id, event.body?.filename);
+            void this.finishUpload(
+              sessionId,
+              user.id,
+              event.body?.video_url || event.body?.url || event.body?.filename
+            );
           }
         },
         error: (err) => {
@@ -120,18 +124,20 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
   private async finishUpload(
     sessionId: string,
     playerId: string,
-    filename: string | undefined
+    videoUrlOrFilename: string | undefined
   ): Promise<void> {
     this.uploadSub = null;
 
-    if (!filename) {
+    if (!videoUrlOrFilename) {
       this.uploadState = 'error';
-      this.errorMessage = 'Upload succeeded but the server did not return a filename.';
+      this.errorMessage = 'Upload succeeded but the server did not return a video URL.';
       this.cdr.markForCheck();
       return;
     }
 
-    const videoUrl = `${this.apiBaseUrl}/sessions/${sessionId}/video/${filename}`;
+    const videoUrl = videoUrlOrFilename.startsWith('http')
+      ? videoUrlOrFilename
+      : `${this.apiBaseUrl}/sessions/${sessionId}/video/${videoUrlOrFilename}`;
 
     try {
       const updated = await this.sessions.markUploadComplete({ sessionId, playerId, videoUrl });

@@ -1,0 +1,32 @@
+<div class="workspace-shell">
+  <app-header />
+
+  <section class="page-hero">
+    <p class="eyebrow">PUBLIC PROFILE</p>
+    @if (profile(); as p) {
+      <h1>{{ p.displayName }}</h1>
+      <p class="subtext">Training card shared from Elusive.</p>
+    } @else {
+      <h1>Player Card</h1>
+    }
+  </section>
+
+  @if (loading()) {
+    <p class="status-line">Loading profile…</p>
+  } @else if (error()) {
+    <section class="empty-panel hud-frame">
+      <p class="empty-title">Profile unavailable</p>
+      <p class="empty-desc">{{ error() }}</p>
+      <a routerLink="/" class="cta-button">Back home</a>
+    </section>
+  } @else if (profile(); as p) {
+    <div class="public-card-wrap">
+      <app-profile-card
+        [profile]="p"
+        [featured]="p.testimonials"
+        [qrDataUrl]="qrDataUrl()"
+        emptyFeaturedHint="No featured testimonials yet."
+      />
+    </div>
+  }
+</div>

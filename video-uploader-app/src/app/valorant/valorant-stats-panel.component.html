@@ -1,0 +1,93 @@
+<section class="panel hud-frame valorant-panel">
+  <div class="panel-head">
+    <p class="panel-title">Valorant Stats</p>
+    @if (state() === 'ready' && freshnessLabel()) {
+      <span class="panel-meta">{{ freshnessLabel() }}</span>
+    }
+  </div>
+
+  @if (state() === 'loading') {
+    <p class="panel-desc">Loading Valorant stats…</p>
+  } @else if (state() === 'not-linked') {
+    <p class="panel-desc">This student hasn't linked their Riot ID yet.</p>
+  } @else if (state() === 'unavailable') {
+    <p class="panel-desc">Stats temporarily unavailable.</p>
+  } @else if (stats(); as s) {
+    <div class="rank-row">
+      @if (s.rank?.icon) {
+        <img class="rank-icon" [src]="s.rank!.icon" [alt]="s.rank!.tier ?? 'Current rank'" />
+      }
+      <div class="rank-copy">
+        <p class="rank-tier">{{ s.rank?.tier ?? 'Unranked' }}</p>
+        <p class="rank-sub">
+          {{ formatRr(s.rank?.rr) }}
+          @if (s.account?.riot_id) {
+            <span class="rank-handle">{{ s.account!.riot_id }}</span>
+          }
+        </p>
+      </div>
+    </div>
+
+    <div class="mini-stats">
+      <div class="mini-stat">
+        <p class="mini-label">K/D</p>
+        <p class="mini-value">{{ formatRatio(s.performance?.kd) }}</p>
+      </div>
+      <div class="mini-stat">
+        <p class="mini-label">Win rate</p>
+        <p class="mini-value">{{ formatPercent(s.performance?.win_rate) }}</p>
+      </div>
+      <div class="mini-stat">
+        <p class="mini-label">Headshot</p>
+        <p class="mini-value">{{ formatPercent(s.performance?.headshot_pct) }}</p>
+      </div>
+    </div>
+
+    @if (s.performance?.matches) {
+      <p class="sample-note">
+        Last {{ s.performance!.matches }} competitive matches ·
+        {{ s.performance!.wins }}W–{{ s.performance!.losses }}L
+      </p>
+    }
+
+    <div class="sub-block">
+      <p class="sub-title">Recent matches</p>
+      @if (!s.matches?.length) {
+        <p class="panel-desc">No recent competitive matches.</p>
+      } @else {
+        <ul class="match-list">
+          @for (match of s.matches; track match.match_id ?? $index) {
+            <li class="match-row">
+              <span class="match-result" [class]="'is-' + (match.result ?? 'unknown')">
+                {{ matchResultLabel(match) }}
+              </span>
+              <span class="match-main">
+                <span class="match-score">{{ matchScoreline(match) }}</span>
+                <span class="match-meta">{{ match.agent }}</span>
+              </span>
+              <span class="match-kda">
+                {{ match.kills }}/{{ match.deaths }}/{{ match.assists }}
+              </span>
+            </li>
+          }
+        </ul>
+      }
+    </div>
+
+    <div class="sub-block">
+      <p class="sub-title">Top agents</p>
+      @if (!s.agents?.length) {
+        <p class="panel-desc">Not enough matches to rank agents.</p>
+      } @else {
+        <ul class="agent-list">
+          @for (agent of s.agents; track agent.agent) {
+            <li class="agent-row">
+              <span class="agent-name">{{ agent.agent }}</span>
+              <span class="agent-meta">{{ agentSummary(agent) }}</span>
+            </li>
+          }
+        </ul>
+      }
+    </div>
+  }
+</section>

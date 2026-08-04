@@ -1,0 +1,80 @@
+<div class="workspace-shell">
+  <app-header />
+
+  <section class="page-hero">
+    <p class="eyebrow">PLAYER WORKSPACE</p>
+    <div class="title-row">
+      <h1>Your Coaches</h1>
+      <a routerLink="/profile" class="profile-link">Your Profile →</a>
+    </div>
+    <p class="subtext">
+      Coaches who've reviewed you — session history and top mistakes for each pairing.
+    </p>
+  </section>
+
+  @if (!loading() && !error() && resumeSession(); as resume) {
+    <section class="resume-card hud-frame">
+      <button
+        type="button"
+        class="resume-dismiss"
+        (click)="dismissResume()"
+        aria-label="Dismiss resume suggestion"
+        title="Dismiss"
+      >
+        ×
+      </button>
+      <div class="resume-copy">
+        <p class="eyebrow">Continue Where You Left Off</p>
+        <h2 class="resume-coach">
+          {{ resume.coachName }}
+          @if (resume.unwatched) {
+            <span class="new-badge">New</span>
+          }
+        </h2>
+        <p class="meta muted">{{ formatSessionDate(resume.createdAt) }}</p>
+      </div>
+      <a
+        class="cta-button resume-action"
+        [routerLink]="['/session', resume.sessionId, 'watch']"
+      >
+        Resume Review
+      </a>
+    </section>
+  }
+
+  @if (loading()) {
+    <p class="status-line">Loading coaches…</p>
+  } @else if (error()) {
+    <section class="empty-panel hud-frame">
+      <p class="empty-title">Couldn't load coaches</p>
+      <p class="empty-desc">{{ error() }}</p>
+      <button type="button" class="cta-button" (click)="load()">Retry</button>
+    </section>
+  } @else if (coaches().length === 0) {
+    <section class="empty-panel hud-frame">
+      <p class="empty-title">No coaches yet</p>
+      <p class="empty-desc">
+        When a coach shares an upload link and reviews your VOD, they'll show up here.
+      </p>
+      <a routerLink="/" class="cta-button">Back home</a>
+    </section>
+  } @else {
+    <div class="coach-grid">
+      @for (coach of coaches(); track coach.coachId) {
+        <article class="coach-bubble hud-frame">
+          <a
+            class="bubble-main"
+            [routerLink]="['/my-coaches/coach', coach.coachId]"
+          >
+            <span class="avatar" aria-hidden="true">{{ initial(coach.displayName) }}</span>
+            <div class="bubble-copy">
+              <h2 class="coach-name">{{ coach.displayName }}</h2>
+              <p class="meta">{{ sessionCountLabel(coach.sessionCount) }}</p>
+              <p class="meta muted">{{ lastSessionLabel(coach.lastSessionAt) }}</p>
+            </div>
+          </a>
+        </article>
+      }
+    </div>
+  }
+</div>

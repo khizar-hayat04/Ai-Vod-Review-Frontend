@@ -1,0 +1,94 @@
+<div class="workspace-shell">
+  <app-header />
+
+  <section class="page-hero">
+    <p class="eyebrow">ACCOUNT</p>
+    <h1>Settings</h1>
+    @if (isPlayer()) {
+      <p class="subtext">
+        Link the game accounts you play on so your sessions can be matched to your games.
+      </p>
+    } @else {
+      <p class="subtext">
+        Account preferences for your coach profile. Your public performance card lives under
+        Profile.
+      </p>
+    }
+  </section>
+
+  @if (loading()) {
+    <p class="status-line">Loading settings…</p>
+  } @else if (loadError()) {
+    <section class="panel hud-frame">
+      <p class="empty-title">Couldn't load settings</p>
+      <p class="empty-desc">{{ loadError() }}</p>
+      <button type="button" class="cta-button" (click)="load()">Retry</button>
+    </section>
+  } @else if (isCoach()) {
+    <section class="panel hud-frame">
+      <p class="panel-title">Performance card</p>
+      <p class="empty-desc">
+        Your coach card shows students, sessions, and ranked-up progress. Open Profile to view,
+        copy, or download it.
+      </p>
+      <a routerLink="/profile" class="cta-button">Open Profile</a>
+    </section>
+  } @else {
+    <section class="panel hud-frame">
+      <p class="panel-title">Game Accounts</p>
+
+      <div class="account-row">
+        <div class="account-head">
+          <label class="field-label" for="riot-id">Riot ID (Valorant)</label>
+          @if (riotAccount()) {
+            <span class="linked-pill">Linked</span>
+          }
+        </div>
+
+        <div class="field-row">
+          <input
+            id="riot-id"
+            class="field-input"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Name#Tag"
+            [ngModel]="riotIdDraft()"
+            (ngModelChange)="onRiotIdInput($event)"
+            (keyup.enter)="saveRiotId()"
+          />
+          <button
+            type="button"
+            class="save-btn"
+            [disabled]="riotSaving()"
+            (click)="saveRiotId()"
+          >
+            {{ riotSaving() ? 'Saving…' : 'Save' }}
+          </button>
+          @if (riotAccount()) {
+            <button
+              type="button"
+              class="ghost-btn"
+              [disabled]="riotRemoving()"
+              (click)="removeRiotId()"
+            >
+              {{ riotRemoving() ? 'Removing…' : 'Unlink' }}
+            </button>
+          }
+        </div>
+
+        <p class="field-help">
+          Format: Name#Tag, exactly as it appears in game. Coaches you've had a session
+          with can see this; nobody else can.
+        </p>
+
+        @if (riotSaved()) {
+          <p class="field-status">Saved</p>
+        }
+        @if (riotError(); as err) {
+          <p class="field-error">{{ err }}</p>
+        }
+      </div>
+    </section>
+  }
+</div>

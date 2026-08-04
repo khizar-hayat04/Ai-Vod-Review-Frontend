@@ -1,0 +1,88 @@
+<div class="workspace-shell">
+  <app-header />
+
+  <section class="page-hero">
+    <p class="eyebrow">PLAYER PROFILE</p>
+    <h1>Your Card</h1>
+    <p class="subtext">
+      Aggregated training stats, top endorsed skills, and the testimonials you choose to feature.
+    </p>
+  </section>
+
+  @if (loading()) {
+    <p class="status-line">Loading profile…</p>
+  } @else if (error()) {
+    <section class="empty-panel hud-frame">
+      <p class="empty-title">Couldn't load profile</p>
+      <p class="empty-desc">{{ error() }}</p>
+      <button type="button" class="cta-button" (click)="load()">Retry</button>
+    </section>
+  } @else if (profile(); as p) {
+    <div class="share-bar">
+      <button type="button" class="action-btn" (click)="copyPublicLink()">
+        Copy Public Link
+      </button>
+      <button
+        type="button"
+        class="action-btn action-btn-primary"
+        (click)="downloadCard()"
+        [disabled]="downloading()"
+      >
+        {{ downloading() ? 'Exporting…' : 'Download Card' }}
+      </button>
+      @if (copyStatus()) {
+        <span class="share-status" role="status">{{ copyStatus() }}</span>
+      }
+      @if (downloadError()) {
+        <span class="inline-error" role="alert">{{ downloadError() }}</span>
+      }
+    </div>
+
+    <div class="profile-layout">
+      <app-profile-card
+        [profile]="p"
+        [featured]="featured()"
+        [qrDataUrl]="qrDataUrl()"
+        emptyFeaturedHint="Mark testimonials below to feature them on your card."
+      />
+
+      <section class="manage-panel hud-frame">
+        <p class="eyebrow">MANAGE</p>
+        <h3 class="panel-title">Testimonials</h3>
+        <p class="panel-desc">
+          Toggle which coach write-ups appear on your card (up to 3 shown, newest first).
+        </p>
+
+        @if (toggleError()) {
+          <p class="inline-error" role="alert">{{ toggleError() }}</p>
+        }
+
+        @if (p.testimonials.length === 0) {
+          <p class="section-empty">No testimonials yet — coaches leave these after reviews.</p>
+        } @else {
+          <ul class="testimonial-manage">
+            @for (t of p.testimonials; track t.id) {
+              <li class="testimonial-row">
+                <div class="testimonial-copy">
+                  <p class="testimonial-text">{{ t.text }}</p>
+                  <p class="testimonial-meta">{{ t.coachName }}</p>
+                </div>
+                <label class="feature-toggle">
+                  <input
+                    type="checkbox"
+                    [checked]="t.isFeatured"
+                    [disabled]="togglingId() === t.id"
+                    (change)="toggleFeatured(t)"
+                  />
+                  <span>Featured</span>
+                </label>
+              </li>
+            }
+          </ul>
+        }
+
+        <a routerLink="/my-coaches" class="back-link">← Back to Workspace</a>
+      </section>
+    </div>
+  }
+</div>

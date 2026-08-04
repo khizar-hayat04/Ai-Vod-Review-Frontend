@@ -1,0 +1,100 @@
+<div class="workspace-shell">
+  <app-header />
+
+  <section class="page-hero">
+    <p class="eyebrow">COACH PROFILE</p>
+    <h1>Your Card</h1>
+    <p class="subtext">
+      Your public performance card — students coached, sessions completed, and ranked-up progress.
+    </p>
+  </section>
+
+  @if (loading()) {
+    <p class="status-line">Loading profile…</p>
+  } @else if (error()) {
+    <section class="empty-panel hud-frame">
+      <p class="empty-title">Couldn't load profile</p>
+      <p class="empty-desc">{{ error() }}</p>
+      <button type="button" class="cta-button" (click)="load()">Retry</button>
+    </section>
+  } @else if (profile(); as p) {
+    <div class="share-bar">
+      <button type="button" class="action-btn" (click)="copyPublicLink()">
+        Copy Public Link
+      </button>
+      <button
+        type="button"
+        class="action-btn action-btn-primary"
+        (click)="downloadCard()"
+        [disabled]="downloading()"
+      >
+        {{ downloading() ? 'Exporting…' : 'Download Card' }}
+      </button>
+      @if (copyStatus()) {
+        <span class="share-status" role="status">{{ copyStatus() }}</span>
+      }
+      @if (downloadError()) {
+        <span class="inline-error" role="alert">{{ downloadError() }}</span>
+      }
+    </div>
+
+    <article #cardRoot class="coach-card hud-frame">
+      <header class="card-header">
+        <span class="card-avatar" aria-hidden="true">{{ initial(p.displayName) }}</span>
+        <div class="card-identity">
+          <p class="eyebrow">COACH PERFORMANCE CARD</p>
+          <h2 class="card-name">{{ p.displayName }}</h2>
+          @if (p.games.length > 0) {
+            <div class="game-pills">
+              @for (game of p.games; track game) {
+                <span class="game-pill">{{ game }}</span>
+              }
+            </div>
+          }
+        </div>
+        @if (qrDataUrl(); as qr) {
+          <img class="card-qr" [src]="qr" width="88" height="88" alt="QR code to public coach card" />
+        }
+      </header>
+
+      <p class="bio">{{ p.bio || 'No bio yet.' }}</p>
+
+      <div class="card-stats">
+        <div class="card-stat">
+          <p class="stat-label">Students</p>
+          <p class="stat-value">{{ p.totalStudents }}</p>
+        </div>
+        <div class="card-stat">
+          <p class="stat-label">Sessions</p>
+          <p class="stat-value">{{ p.totalSessions }}</p>
+        </div>
+        <div class="card-stat">
+          <p class="stat-label">Ranked up</p>
+          <p class="stat-value">
+            {{ p.studentsRankedUp }}
+            <span class="stat-of">/ {{ p.studentsWithBaseline }}</span>
+          </p>
+        </div>
+      </div>
+
+      <section class="headline-block">
+        <p class="section-label">Improvement</p>
+        <p class="headline">{{ p.headline }}</p>
+      </section>
+    </article>
+
+    <section class="graphs-section">
+      <p class="section-label">Student progress</p>
+      <p class="section-hint">
+        Anonymized before → after rank for students who ranked up while training with you.
+      </p>
+      <app-improvement-graphs
+        [students]="p.improvedGraphs"
+        [named]="false"
+        emptyHint="No ranked-up students to feature yet."
+      />
+    </section>
+
+    <a routerLink="/workspace" class="back-link">← Back to Workspace</a>
+  }
+</div>

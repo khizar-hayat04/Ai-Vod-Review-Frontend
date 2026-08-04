@@ -1,0 +1,106 @@
+:host {
+  display: block;
+  min-height: 100vh;
+  background: linear-gradient(rgba(9, 12, 20, 0.72), rgba(9, 12, 20, 0.72)),
+    url('/landing-bg-host.jpg') no-repeat center center fixed;
+  background-size: cover;
+  color: var(--text-primary);
+}
+
+.workspace-shell {
+  width: 100%;
+  padding: var(--page-shell-padding);
+}
+
+.eyebrow {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin: 0 0 0.5rem;
+}
+
+.page-hero h1 {
+  font-family: var(--font-heading);
+  font-weight: 700;
+  font-size: clamp(1.75rem, 3.5vw, 2.75rem);
+  text-transform: uppercase;
+  margin: 0 0 0.75rem;
+}
+
+.subtext {
+  color: var(--text-secondary);
+  font-family: var(--font-body);
+  max-width: 60ch;
+  margin: 0 0 2rem;
+}
+
+.status-line {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-size: 0.8rem;
+}
+
+.empty-panel {
+  position: relative;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  padding: clamp(1.25rem, 2.5vw, 1.75rem);
+  max-width: 480px;
+}
+
+.empty-title {
+  font-family: var(--font-heading);
+  font-weight: 700;
+  font-size: 1.15rem;
+  margin: 0 0 0.65rem;
+  text-transform: uppercase;
+}
+
+.empty-desc {
+  color: var(--text-secondary);
+  font-family: var(--font-body);
+  margin: 0 0 1.1rem;
+  line-height: 1.45;
+}
+
+.cta-button {
+  display: inline-flex;
+  background: var(--text-primary);
+  color: var(--bg-primary);
+  font-family: var(--font-heading);
+  font-weight: 600;
+  padding: 0.7rem 1.2rem;
+  text-decoration: none;
+}
+
+.public-card-wrap {
+  max-width: 640px;
+}
+
+.hud-frame::before,
+.hud-frame::after {
+  content: '';
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-color: var(--text-primary);
+  border-style: solid;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.hud-frame::before {
+  top: -1px;
+  left: -1px;
+  border-width: 2px 0 0 2px;
+}
+
+.hud-frame::after {
+  bottom: -1px;
+  right: -1px;
+  border-width: 0 2px 2px 0;
+}

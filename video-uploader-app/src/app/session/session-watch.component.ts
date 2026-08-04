@@ -9,13 +9,14 @@ import {
   inject,
   computed,
   signal,
+  effect,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { SessionsService } from '../sessions/sessions.service';
 import { SessionSyncService } from '../sessions/session-sync.service';
-import { ReviewSession, SessionStatus } from '../sessions/session.model';
+import { ReviewSession, SessionStatus, SessionType } from '../sessions/session.model';
 import {
   DrawToolSync,
   FlagCategorySync,
@@ -27,6 +28,13 @@ import { AuthService } from '../auth/auth.service';
 import { ExplanationsService, ExplanationRow, explanationDisplayTitle } from '../sessions/explanations.service';
 import { ExplanationDrawEventPayload } from '../sessions/explanation.model';
 import { SessionNotesService } from '../sessions/session-notes.service';
+import { SessionProgressService } from '../sessions/session-progress.service';
+import { RecurringMistakesService } from '../sessions/recurring-mistakes.service';
+import { AppHeaderComponent } from '../shared/app-header/app-header.component';
+import { PipOverlayComponent } from '../shared/pip-overlay/pip-overlay.component';
+import { StreamReviewStageComponent } from './stream-review-stage.component';
+import { StreamReviewFeedService } from './stream-review-feed.service';
+import { formatSessionElapsed } from './session-timer';
 
 interface WatchStroke {
   tool: DrawToolSync;
@@ -40,14 +48,25 @@ interface WatchAnnotation {
   category: FlagCategorySync;
   text: string;
   kind: 'note' | 'flag';
+  priorSessionNumbers?: number[];
 }
 
 type AnnotationFilter = 'all' | FlagCategorySync;
 
+const PROGRESS_SAVE_INTERVAL_MS = 8000;
+/** Treat a position this close to the end as "finished" and restart from 0:00. */
+const RESUME_END_MARGIN_SEC = 5;
+
 @Component({
   selector: 'app-session-watch',
   standalone: true,
-  imports: [CommonModule, RouterLink],
+  imports: [
+    CommonModule,
+    RouterLink,
+    PipOverlayComponent,
+    StreamReviewStageComponent,
+    AppHeaderComponent,
+  ],
   templateUrl: './session-watch.component.html',
   styleUrl: './session-watch.component.css',
 })
@@ -55,6 +74,8 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   @ViewChild('videoEl') videoElRef?: ElementRef<HTMLVideoElement>;
   @ViewChild('canvasEl') canvasElRef?: ElementRef<HTMLCanvasElement>;
   @ViewChild('videoWrapper') videoWrapperRef?: ElementRef<HTMLDivElement>;
+  @ViewChild('screenShareVideo') screenShareVideoRef?: ElementRef<HTMLVideoElement>;
+  @ViewChild(StreamReviewStageComponent) streamStage?: StreamReviewStageComponent;
 
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -64,19 +85,42 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   private readonly auth = inject(AuthService);
   private readonly explanations = inject(ExplanationsService);
   private readonly sessionNotes = inject(SessionNotesService);
+  private readonly recurringMistakes = inject(RecurringMistakesService);
+  private readonly progress = inject(SessionProgressService);
+  private readonly streamFeed = inject(StreamReviewFeedService);
   private readonly cdr = inject(ChangeDetectorRef);
 
   readonly session = signal<ReviewSession | null>(null);
   readonly loading = signal(true);
   readonly loadError = signal<string | null>(null);
+  /** Coach online (stream_review presence). */
+  readonly otherPartyOnline = signal(false);
 
   readonly status = computed<SessionStatus | null>(() => this.session()?.status ?? null);
+  readonly isStreamReview = computed(
+    () =>
+      (this.session()?.session_type ?? null) === ('stream_review' satisfies SessionType)
+  );
   readonly isWaiting = computed(() => this.status() === 'awaiting_coach_accept');
   readonly isDeclined = computed(() => this.status() === 'declined');
+  /** Historical finished sessions — still fully reviewable (not a boot-out). */
   readonly isCompleted = computed(() => this.status() === 'completed');
-  readonly isReviewing = computed(() => this.status() === 'reviewing');
+  /** DB status is reviewing (leave → completed still available). */
+  readonly isStatusReviewing = computed(() => this.status() === 'reviewing');
+  /**
+   * Set true as soon as we decide this page load is Review Mode (from fetched
+   * status), so controls unlock even before/without any live→review Realtime event.
+   */
+  readonly reviewModeActive = signal(false);
+  /** Full Review Mode UI + unlocked player controls. */
+  readonly isReviewing = computed(
+    () =>
+      this.reviewModeActive() ||
+      this.status() === 'reviewing' ||
+      this.status() === 'completed'
+  );
   readonly showWaitingOverlay = computed(
-    () => this.isWaiting() && !this.isCompleted() && !this.isReviewing()
+    () => this.isWaiting() && !this.isReviewing() && !this.isStreamReview()
   );
   /** True until the player clicks once to unlock autoplay for this video element. */
   readonly needsPlaybackUnlock = signal(true);
@@ -106,6 +150,18 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   readonly voiceMicMuted = this.voice.micMuted;
   readonly remoteVolume = this.voice.remoteVolume;
   readonly voiceError = this.voice.joinError;
+  readonly elapsedSec = signal(0);
+  readonly timerActive = signal(false);
+
+  private timerStartedAt: number | null = null;
+  private timerInterval: ReturnType<typeof setInterval> | null = null;
+
+  /** Start elapsed clock once Daily voice is connected. */
+  private readonly watchVoiceTimer = effect(() => {
+    if (this.voice.isJoined() && !this.isReviewing()) {
+      this.ensureSessionTimer();
+    }
+  });
 
   duration = 0;
   currentTime = 0;
@@ -126,7 +182,8 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   loopEnd: number | null = null;
 
   private statusChannel: RealtimeChannel | null = null;
-  private sessionId: string | null = null;
+  /** Public so stream-review stage can bind [sessionId]. */
+  sessionId: string | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private canvasReady = false;
@@ -147,6 +204,14 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   private explanationReplayRaf: number | null = null;
   private explanationAudioEndedHandler: (() => void) | null = null;
   private explanationAudioTimeHandler: (() => void) | null = null;
+
+  /** Playback resume: set once the stored position is known, cleared after seeking. */
+  private resumePosition: number | null = null;
+  private resumeApplied = false;
+  /** True once the stored row has been read — saving earlier could clobber it. */
+  private progressReady = false;
+  private progressTimer: ReturnType<typeof setInterval> | null = null;
+  private lastSavedPosition: number | null = null;
 
   private readonly categoryColors: Record<FlagCategorySync, string> = {
     mistake: '#e74c3c',
@@ -189,14 +254,43 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   }
 
   ngOnDestroy(): void {
+    this.stopSessionTimer();
+    this.saveProgress(true);
+    this.stopProgressTracking();
     this.hideExplanationMarkerTooltip();
     this.stopStatusPoll();
     this.stopExplanationPlayback({ clearDrawings: true });
     this.resizeObserver?.disconnect();
+    this.streamFeed.reset();
     void this.sessions.unsubscribe(this.statusChannel);
     this.statusChannel = null;
     void this.sessionSync.leave();
     void this.voice.leave();
+  }
+
+  formatElapsed(totalSeconds: number): string {
+    return formatSessionElapsed(totalSeconds);
+  }
+
+  private ensureSessionTimer(): void {
+    if (this.timerStartedAt != null) return;
+    this.timerStartedAt = Date.now();
+    this.elapsedSec.set(0);
+    this.timerActive.set(true);
+    this.timerInterval = setInterval(() => {
+      if (this.timerStartedAt == null) return;
+      this.elapsedSec.set(Math.floor((Date.now() - this.timerStartedAt) / 1000));
+      this.cdr.markForCheck();
+    }, 1000);
+    this.cdr.markForCheck();
+  }
+
+  private stopSessionTimer(): void {
+    if (this.timerInterval != null) {
+      clearInterval(this.timerInterval);
+      this.timerInterval = null;
+    }
+    this.timerActive.set(false);
   }
 
   private async bootstrap(sessionId: string): Promise<void> {
@@ -204,33 +298,48 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     this.loadError.set(null);
 
     try {
-      const row = await this.sessions.getSession(sessionId);
+      let row = await this.sessions.getSession(sessionId);
       if (!row) {
         this.loadError.set('Session not found, or you do not have access.');
         return;
       }
-      this.session.set(row);
-      if (row.status === 'completed') {
-        this.handleSessionEnded('status_on_load');
-      } else if (row.status === 'reviewing') {
-        this.enterReviewMode();
-      } else {
-        this.maybeJoinVoice(row.status);
-        this.startStatusPoll(sessionId);
+
+      // stream_review: first opener claims player_id (Path-B-style).
+      if (row.session_type === 'stream_review' && row.status === 'live') {
+        const claimed = await this.claimStreamReviewIfNeeded(row);
+        if (!claimed) return;
+        row = claimed;
       }
-      void this.loadExplanationMarkers(sessionId);
-      void this.loadSessionNotes(sessionId);
+
+      this.session.set(row);
+
+      const isReviewAccess =
+        row.status === 'reviewing' || row.status === 'completed';
+      const isStreamLive =
+        row.session_type === 'stream_review' && row.status === 'live';
+
+      if (isReviewAccess) {
+        // Direct open from workspace (or post-live reviewing) — no live voice/sync.
+        this.enterReviewMode();
+      } else if (row.status !== 'declined') {
+        this.maybeJoinVoice(row.status);
+        if (!isStreamLive) {
+          this.startStatusPoll(sessionId);
+        }
+      }
+
+      if (!isStreamLive) {
+        void this.loadExplanationMarkers(sessionId);
+        void this.loadSessionNotes(sessionId);
+      }
 
       this.statusChannel = this.sessions.subscribeToSession(sessionId, (updated) => {
         this.session.set(updated);
-        if (updated.status === 'completed') {
-          this.handleSessionEnded('postgres_status');
-        } else if (updated.status === 'reviewing') {
+        if (updated.status === 'reviewing' || updated.status === 'completed') {
           this.enterReviewMode();
-        } else {
+        } else if (updated.status !== 'declined') {
           this.maybeJoinVoice(updated.status);
         }
-        // reviewing: live handoff — do not treat as Session Ended (Review Mode UI next).
         if (
           updated.status === 'live' ||
           updated.status === 'declined' ||
@@ -242,22 +351,78 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
         this.cdr.markForCheck();
       });
 
-      const user = this.auth.user();
-      await this.sessionSync.joinFollower(
-        sessionId,
-        (event) => this.applySyncEvent(event),
-        {
-          role: 'player',
-          userId: user?.id,
-          displayName: this.auth.profile()?.display_name || 'Player',
-        }
-      );
+      // Live / waiting only — review access must not join follower sync or Daily.
+      if (!isReviewAccess && row.status !== 'declined') {
+        const user = this.auth.user();
+        await this.sessionSync.joinFollower(
+          sessionId,
+          (event) => {
+            if (event.type === 'feed_select') {
+              this.streamFeed.applyRemoteSelect(event.feed);
+              this.cdr.markForCheck();
+              return;
+            }
+            if (this.isStreamReview()) {
+              this.streamStage?.applyRemoteSync(event);
+              return;
+            }
+            this.applySyncEvent(event);
+          },
+          {
+            role: 'player',
+            userId: user?.id,
+            displayName: this.auth.profile()?.display_name || 'Player',
+            onCoachPresence: isStreamLive
+              ? (online) => {
+                  this.otherPartyOnline.set(online);
+                  this.cdr.markForCheck();
+                }
+              : undefined,
+          }
+        );
+      }
     } catch (err) {
       console.error('Failed to load session', err);
-      this.loadError.set('Could not load this session.');
+      const message = err instanceof Error ? err.message : '';
+      this.loadError.set(
+        message.includes('another student')
+          ? message
+          : 'Could not load this session.'
+      );
     } finally {
       this.loading.set(false);
       this.cdr.markForCheck();
+    }
+  }
+
+  /**
+   * Claim player_id when null; block if another student already owns the session.
+   * Returns the (possibly updated) session, or null when access is denied.
+   */
+  private async claimStreamReviewIfNeeded(
+    row: ReviewSession
+  ): Promise<ReviewSession | null> {
+    const user = this.auth.user();
+    if (!user) {
+      this.loadError.set('You must be logged in to join this session.');
+      return null;
+    }
+    if (row.player_id && row.player_id !== user.id) {
+      this.loadError.set('This session already belongs to another student.');
+      return null;
+    }
+    if (row.player_id === user.id) {
+      return row;
+    }
+    try {
+      return await this.sessions.claimStreamReviewPlayer(row.id, user.id);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'This session already belongs to another student.';
+      this.loadError.set(message);
+      return null;
     }
   }
 
@@ -293,11 +458,9 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
       if (row.status !== prev) {
         console.log('[voice:player] status poll update', { prev, next: row.status, sessionId });
       }
-      if (row.status === 'completed') {
-        this.handleSessionEnded('status_poll');
-      } else if (row.status === 'reviewing') {
+      if (row.status === 'reviewing' || row.status === 'completed') {
         this.enterReviewMode();
-      } else {
+      } else if (row.status !== 'declined') {
         this.maybeJoinVoice(row.status);
       }
       if (
@@ -314,37 +477,22 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     }
   }
 
+  /** Tear down live sync/voice when a session is no longer live (legacy broadcast). */
   private handleSessionEnded(source: string): void {
-    if (this.sessionEndedHandled) return;
-    this.sessionEndedHandled = true;
-    this.stopStatusPoll();
-    this.stopExplanationPlayback({ clearDrawings: true });
-    console.log('[watch] session ended', { source, sessionId: this.sessionId });
-
-    const current = this.session();
-    if (current && current.status !== 'completed') {
-      this.session.set({ ...current, status: 'completed' });
-    }
-
-    const video = this.videoElRef?.nativeElement;
-    if (video && !video.paused) {
-      video.pause();
-    }
-    this.isPlaying = false;
-    this.remotePlaying = false;
-    this.pendingPlayAfterUnlock = false;
-    this.needsPlaybackUnlock.set(false);
-
-    void this.voice.leave();
-    void this.sessionSync.leave();
-    this.cdr.markForCheck();
+    console.log('[watch] session_ended broadcast', { source, sessionId: this.sessionId });
+    // Prefer Review Mode over the old "Session Ended" boot-out overlay.
+    this.enterReviewMode();
   }
 
-  /** Switch from live-mirror → independent async review. */
+  /** Switch from live-mirror → independent async review (also used for completed rewatch). */
   private enterReviewMode(): void {
-    if (this.reviewModeEntered || this.sessionEndedHandled) return;
+    if (this.reviewModeEntered) return;
     this.reviewModeEntered = true;
+    this.sessionEndedHandled = true;
+    this.reviewModeActive.set(true);
+    this.stopSessionTimer();
     this.stopStatusPoll();
+    this.streamFeed.reset();
     console.log('[watch] entering review mode', { sessionId: this.sessionId });
 
     void this.sessionSync.leave();
@@ -369,7 +517,77 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     if (this.sessionId) {
       void this.loadExplanationMarkers(this.sessionId);
     }
+    void this.beginProgressTracking();
     this.cdr.markForCheck();
+  }
+
+  /** Signed-in player id, but only when they own this session (RLS requires the match). */
+  private get progressPlayerId(): string | null {
+    const row = this.session();
+    const userId = this.auth.user()?.id;
+    if (!row || !userId || row.player_id !== userId) return null;
+    return userId;
+  }
+
+  private async beginProgressTracking(): Promise<void> {
+    const playerId = this.progressPlayerId;
+    if (!this.sessionId || !playerId || this.progressTimer) return;
+
+    const existing = await this.progress.getProgress(this.sessionId, playerId);
+    if (existing) {
+      this.resumePosition = Number(existing.last_position) || 0;
+      this.applyResumePosition();
+    } else {
+      // Opening a session is what clears its "NEW" badge, so record it right away.
+      this.lastSavedPosition = 0;
+      await this.progress.saveProgress(this.sessionId, playerId, 0);
+    }
+
+    this.progressReady = true;
+    this.progressTimer = setInterval(() => this.saveProgress(), PROGRESS_SAVE_INTERVAL_MS);
+  }
+
+  /** Seek to the stored position once both the row and the video metadata are known. */
+  private applyResumePosition(): void {
+    if (this.resumeApplied || this.resumePosition == null) return;
+    const video = this.videoElRef?.nativeElement;
+    if (!video || !this.isReviewing() || !(this.duration > 0)) return;
+
+    const position = this.resumePosition;
+    this.resumeApplied = true;
+    if (position <= 0 || position >= this.duration - RESUME_END_MARGIN_SEC) return;
+
+    video.currentTime = position;
+    this.currentTime = position;
+    this.lastSavedPosition = position;
+    this.cdr.markForCheck();
+  }
+
+  private saveProgress(force = false): void {
+    const playerId = this.progressPlayerId;
+    if (!this.sessionId || !playerId || !this.isReviewing() || !this.progressReady) return;
+    // Never write before resuming, or the pending position would be overwritten with 0.
+    if (this.resumePosition != null && !this.resumeApplied) return;
+
+    const position = this.currentTime;
+    if (!Number.isFinite(position)) return;
+    if (
+      !force &&
+      this.lastSavedPosition != null &&
+      Math.abs(position - this.lastSavedPosition) < 1
+    ) {
+      return;
+    }
+
+    this.lastSavedPosition = position;
+    void this.progress.saveProgress(this.sessionId, playerId, position);
+  }
+
+  private stopProgressTracking(): void {
+    if (this.progressTimer != null) {
+      clearInterval(this.progressTimer);
+      this.progressTimer = null;
+    }
   }
 
   private maybeJoinVoice(status: SessionStatus | null | undefined): void {
@@ -380,7 +598,7 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
       voiceJoined: this.voice.isJoined(),
     });
     if (this.sessionEndedHandled || this.reviewModeEntered) return;
-    if (status === 'completed' || status === 'reviewing') return;
+    if (status === 'completed' || status === 'reviewing' || status === 'declined') return;
     if (status !== 'live' || !this.sessionId || this.voiceJoinStarted) return;
     this.voiceJoinStarted = true;
     this.stopStatusPoll();
@@ -419,12 +637,14 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     const video = this.videoElRef?.nativeElement;
     if (!video) return;
     this.duration = video.duration || 0;
+    this.persistDuration();
     video.muted = !this.isReviewing();
     if (!this.isReviewing()) {
       video.pause();
       video.currentTime = 0;
       this.currentTime = 0;
     }
+    this.applyResumePosition();
     this.setupCanvas();
     this.cdr.markForCheck();
   }
@@ -434,6 +654,19 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     if (!video) return;
     this.currentTime = video.currentTime;
     this.cdr.markForCheck();
+  }
+
+  /** Backfill the session's video length so workspace training totals can add up. */
+  private persistDuration(): void {
+    const row = this.session();
+    if (!this.sessionId || !row || row.duration_seconds != null) return;
+    if (!Number.isFinite(this.duration) || this.duration <= 0) return;
+    const seconds = this.duration;
+    void this.sessions.saveDurationIfMissing(this.sessionId, seconds).then(() => {
+      this.session.update((current) =>
+        current ? { ...current, duration_seconds: seconds } : current
+      );
+    });
   }
 
   onPlay(): void {
@@ -456,6 +689,7 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   onPause(): void {
     if (this.applyingRemote && !this.isReviewing()) return;
     this.isPlaying = false;
+    this.saveProgress(true);
   }
 
   blockVideoInteract(event: Event): void {
@@ -542,6 +776,17 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
         this.playBlockedMessage.set(message);
         this.cdr.markForCheck();
       });
+  }
+
+  /** Screen-share <video> needs an explicit play() after srcObject attaches. */
+  playScreenShareVideo(event?: Event): void {
+    const el =
+      (event?.target as HTMLVideoElement | undefined) ??
+      this.screenShareVideoRef?.nativeElement;
+    if (!el) return;
+    void el.play().catch((err: unknown) => {
+      console.warn('[watch] screen-share video play rejected:', err);
+    });
   }
 
   flagPosition(timestamp: number): number {
@@ -854,13 +1099,13 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   }
 
   async leaveSession(): Promise<void> {
-    if (!this.isReviewing() || !this.sessionId || this.leavingSession()) return;
+    if (!this.isStatusReviewing() || !this.sessionId || this.leavingSession()) return;
     this.leavingSession.set(true);
     this.leaveError.set(null);
     this.stopExplanationPlayback({ clearDrawings: true });
     try {
       await this.sessions.updateStatus(this.sessionId, 'completed');
-      await this.router.navigate(['/guest']);
+      await this.router.navigate(['/my-coaches']);
     } catch (err) {
       console.error('[watch] leave session failed', err);
       this.leaveError.set(err instanceof Error ? err.message : String(err));
@@ -895,8 +1140,48 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
         })
         .sort((a, b) => a.timestamp - b.timestamp);
       this.cdr.markForCheck();
+      await this.enrichAnnotationsWithRecurringHistory(sessionId);
     } catch (err) {
       console.error('[watch] failed to load session notes', err);
+    }
+  }
+
+  historyBadgeLabel(numbers: number[] | undefined): string {
+    if (!numbers?.length) return '';
+    return numbers.map((n) => `Session ${n}`).join(', ');
+  }
+
+  private async enrichAnnotationsWithRecurringHistory(sessionId: string): Promise<void> {
+    const session = this.session();
+    const coachId = session?.coach_id;
+    const playerId = session?.player_id;
+    if (!coachId || !playerId) return;
+
+    const mistakeTexts = this.annotations
+      .filter((a) => a.category === 'mistake' && a.kind === 'note' && a.text.trim())
+      .map((a) => a.text);
+    if (mistakeTexts.length === 0) return;
+
+    try {
+      const matches = await this.recurringMistakes.checkRecurringMistakesBatch(
+        mistakeTexts,
+        { coachId, playerId, currentSessionId: sessionId }
+      );
+      let changed = false;
+      this.annotations = this.annotations.map((a) => {
+        if (a.category !== 'mistake' || a.kind !== 'note') return a;
+        const match = matches.get(a.text);
+        if (!match?.recurring) return a;
+        const numbers = match.priorSessions
+          .map((s) => s.sessionNumber)
+          .filter((n): n is number => typeof n === 'number');
+        if (!numbers.length) return a;
+        changed = true;
+        return { ...a, priorSessionNumbers: numbers };
+      });
+      if (changed) this.cdr.markForCheck();
+    } catch (err) {
+      console.warn('[watch] recurring hydrate failed', err);
     }
   }
 
@@ -1026,7 +1311,7 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   }
 
   goBack(): void {
-    void this.router.navigate(['/guest']);
+    void this.router.navigate(['/my-coaches']);
   }
 
   private applySyncEvent(event: SessionSyncEvent): void {
@@ -1133,12 +1418,18 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
       }
       case 'note_added': {
         if (this.annotations.some((a) => a.id === event.id)) break;
+        const priorSessionNumbers = (event.priorSessions ?? [])
+          .map((s) => s.sessionNumber)
+          .filter((n): n is number => typeof n === 'number');
         const next: WatchAnnotation = {
           id: event.id,
           timestamp: event.timestamp,
           category: event.category,
           text: event.text ?? '',
           kind: event.kind,
+          priorSessionNumbers: priorSessionNumbers.length
+            ? priorSessionNumbers
+            : undefined,
         };
         this.annotations = [...this.annotations, next].sort(
           (a, b) => a.timestamp - b.timestamp
@@ -1167,6 +1458,10 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
         if (this.isWaiting()) {
           this.coachMessage.set(event.text);
         }
+        break;
+      }
+      case 'feed_select': {
+        // Handled by StreamReviewFeedService before applySyncEvent.
         break;
       }
       case 'explanation_saved': {
