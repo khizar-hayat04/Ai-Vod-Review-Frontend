@@ -152,7 +152,10 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
       (err) => {
         console.error('Upload failed', err);
         this.uploadState = 'error';
-        this.errorMessage = 'Upload failed. Try again.';
+        this.errorMessage =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : 'Upload failed. Try again.';
         this.cdr.markForCheck();
       }
     );

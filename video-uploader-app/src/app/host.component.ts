@@ -444,7 +444,10 @@ export class HostComponent implements OnInit, OnDestroy {
         console.error('Solo upload failed', err);
         this.uploadingSolo.set(false);
         this.soloUploadPaused.set(false);
-        this.errorMessage = 'Upload failed. Try again.';
+        this.errorMessage =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : 'Upload failed. Try again.';
         this.cdr.markForCheck();
       }
     );

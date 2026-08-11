@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@angular/core';
-import { HttpClient, HttpEvent, HttpEventType } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpEvent, HttpEventType } from '@angular/common/http';
 import { firstValueFrom, Subscription } from 'rxjs';
 
 export type ResumableUploadStatus = 'idle' | 'uploading' | 'paused' | 'completed' | 'cancelled' | 'error';
@@ -8,6 +8,24 @@ export interface ResumableUploadResult {
   filename: string;
   url: string;
   video_url: string;
+}
+
+function uploadFailureMessage(err: unknown): string {
+  if (err instanceof HttpErrorResponse) {
+    const body = err.error;
+    if (typeof body === 'string' && body.trim()) return body.trim();
+    if (body && typeof body === 'object') {
+      const msg = (body as { error?: unknown; message?: unknown }).error
+        ?? (body as { message?: unknown }).message;
+      if (typeof msg === 'string' && msg.trim()) return msg.trim();
+    }
+    if (err.status === 0) {
+      return 'Backend unreachable. Check your connection or API URL.';
+    }
+    return `Upload failed (HTTP ${err.status}).`;
+  }
+  if (err instanceof Error && err.message.trim()) return err.message.trim();
+  return 'Upload failed. Try again.';
 }
 
 /**
@@ -167,8 +185,8 @@ export class ResumableUploadSession {
         return null;
       }
       this.status = 'error';
-      this.lastError = err instanceof Error ? err.message : String(err);
-      throw err;
+      this.lastError = uploadFailureMessage(err);
+      throw new Error(this.lastError);
     }
   }
 
