@@ -166,7 +166,6 @@ export class HostComponent implements OnInit, OnDestroy {
   private lobbyJoinedFor: string | null = null;
   private soloResumable: ResumableUploadSession | null = null;
   private readonly resumableUploads = inject(ResumableUploadService);
-  // TEMP: see api.config.ts — switch back to Render before deploying.
   private readonly apiBaseUrl = API_BASE_URL;
 
   constructor(
