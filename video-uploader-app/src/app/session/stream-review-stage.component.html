@@ -1,28 +1,30 @@
 <section class="stream-stage">
-  <div class="feed-switcher" role="tablist" aria-label="Screen feed">
-    <button
-      type="button"
-      role="tab"
-      class="feed-tab"
-      [class.is-active]="selectedFeed() === 'player'"
-      [disabled]="!playerActive()"
-      (click)="selectFeed('player')"
-      [attr.aria-selected]="selectedFeed() === 'player'"
-    >
-      Player's Screen
-    </button>
-    <button
-      type="button"
-      role="tab"
-      class="feed-tab"
-      [class.is-active]="selectedFeed() === 'coach'"
-      [disabled]="!coachActive()"
-      (click)="selectFeed('coach')"
-      [attr.aria-selected]="selectedFeed() === 'coach'"
-    >
-      Coach's Screen
-    </button>
-  </div>
+  @if (!coachPresenterOnly) {
+    <div class="feed-switcher" role="tablist" aria-label="Screen feed">
+      <button
+        type="button"
+        role="tab"
+        class="feed-tab"
+        [class.is-active]="selectedFeed() === 'player'"
+        [disabled]="!playerActive()"
+        (click)="selectFeed('player')"
+        [attr.aria-selected]="selectedFeed() === 'player'"
+      >
+        Player's Screen
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="feed-tab"
+        [class.is-active]="selectedFeed() === 'coach'"
+        [disabled]="!coachActive()"
+        (click)="selectFeed('coach')"
+        [attr.aria-selected]="selectedFeed() === 'coach'"
+      >
+        Coach's Screen
+      </button>
+    </div>
+  }
 
   <div class="main-feed-shell">
     @if (mainStream(); as stream) {
@@ -43,19 +45,37 @@
     } @else {
       <div class="main-feed hud-frame">
         <div class="feed-placeholder">
-          <p class="placeholder-title">Start Screen Share</p>
-          <p class="placeholder-desc">
-            Share your screen anytime. Use the tabs above to switch the main feed
-            when both of you are sharing — the shared player below unlocks with the
-            usual draw, zoom, notes, and flag tools.
-          </p>
+          @if (coachPresenterOnly) {
+            <p class="placeholder-title">
+              {{ role === 'coach' ? 'Share your screen' : 'Waiting for coach…' }}
+            </p>
+            <p class="placeholder-desc">
+              @if (role === 'coach') {
+                Share your gameplay screen. Joined players see it live — Draw, Zoom, Notes, and Flags
+                broadcast to everyone connected. Nothing is recorded.
+              } @else {
+                The coach will share their screen. Tools and notes sync for the whole team.
+              }
+            </p>
+          } @else {
+            <p class="placeholder-title">Start Screen Share</p>
+            <p class="placeholder-desc">
+              Share your screen anytime. Use the tabs above to switch the main feed
+              when both of you are sharing — the shared player below unlocks with the
+              usual draw, zoom, notes, and flag tools.
+            </p>
+          }
         </div>
       </div>
     }
   </div>
 
   <div class="stage-controls">
-    @if (voice.enabled && voice.supportsScreenShare) {
+    @if (
+      voice.enabled &&
+      voice.supportsScreenShare &&
+      (!coachPresenterOnly || role === 'coach')
+    ) {
       <button
         type="button"
         class="ctrl-btn share-btn"
@@ -72,7 +92,7 @@
         }}
       </button>
     }
-    @if (role === 'player' && recorder.isRecording()) {
+    @if (!coachPresenterOnly && role === 'player' && recorder.isRecording()) {
       <span class="rec-indicator" title="Recording locally (upload next)">
         REC {{ recorder.chunkCount() }} chunks ·
         {{ recorder.bufferedBytes() | number }} B
@@ -81,7 +101,7 @@
     @if (voice.screenShareError()) {
       <p class="share-error">{{ voice.screenShareError() }}</p>
     }
-    @if (role === 'player' && recorder.error()) {
+    @if (!coachPresenterOnly && role === 'player' && recorder.error()) {
       <p class="share-error">Record: {{ recorder.error() }}</p>
     }
   </div>

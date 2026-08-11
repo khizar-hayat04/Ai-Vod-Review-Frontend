@@ -1,0 +1,283 @@
+@if (loading()) {
+  <p class="status-line">Loading teams…</p>
+} @else if (error()) {
+  <section class="empty-panel hud-frame">
+    <p class="empty-title">Couldn't load teams</p>
+    <p class="empty-desc">{{ error() }}</p>
+    <button type="button" class="cta-button" (click)="load()">Retry</button>
+  </section>
+} @else {
+  <section class="teams-panel hud-frame">
+    <div class="teams-header">
+      <div>
+        <p class="panel-desc">
+          @if (selectedTeam(); as detail) {
+            Manage roster for {{ detail.teamName }}.
+          } @else {
+            Register a roster and invite up to 5 players by account name.
+          }
+        </p>
+      </div>
+      @if (selectedTeam()) {
+        <button type="button" class="ghost-btn" (click)="closeTeamDetail()">
+          ← All teams
+        </button>
+      } @else if (!showRegisterForm()) {
+        <button type="button" class="cta-button" (click)="openRegisterForm()">
+          Register New Team
+        </button>
+      }
+    </div>
+
+    @if (selectedTeam(); as detail) {
+      <div class="team-detail">
+        <h2 class="team-name">{{ detail.teamName }}</h2>
+        <p class="meta muted">{{ memberStatusSummary(detail) }}</p>
+
+        <ul class="roster-list" aria-label="Team roster">
+          @for (m of detail.members; track m.playerId) {
+            <li class="roster-row" [attr.data-status]="m.status">
+              <span class="suggest-avatar" aria-hidden="true">{{
+                initial(m.displayName)
+              }}</span>
+              <div class="roster-copy">
+                <p class="roster-name">{{ m.displayName }}</p>
+                <p class="roster-status">{{ statusLabel(m.status) }}</p>
+              </div>
+              <div class="roster-actions">
+                @if (m.status === 'accepted') {
+                  <button
+                    type="button"
+                    class="ghost-btn danger-btn"
+                    [disabled]="detailBusy()"
+                    (click)="removeAcceptedMember(m)"
+                  >
+                    Remove Member
+                  </button>
+                } @else {
+                  <button
+                    type="button"
+                    class="ghost-btn"
+                    [disabled]="detailBusy()"
+                    (click)="startReplaceInvite(m)"
+                  >
+                    {{ m.status === 'declined' ? 'Replace invite' : 'Resend / replace' }}
+                  </button>
+                }
+              </div>
+            </li>
+          } @empty {
+            <li class="panel-desc">No members on this roster yet.</li>
+          }
+        </ul>
+
+        @if (openSlots(detail) > 0 && !showDetailInvite()) {
+          <button
+            type="button"
+            class="cta-button"
+            [disabled]="detailBusy()"
+            (click)="startAddInvite()"
+          >
+            Invite player ({{ openSlots(detail) }} open)
+          </button>
+        }
+
+        @if (showDetailInvite()) {
+          <div class="detail-invite">
+            <p class="field-label">
+              @if (replaceTargetId()) {
+                Replacement player
+              } @else {
+                New player invite
+              }
+            </p>
+            <div class="invite-slot">
+              <div class="invite-input-row">
+                <input
+                  class="field-input"
+                  type="text"
+                  [ngModel]="detailInviteQuery()"
+                  (ngModelChange)="onDetailInviteQuery($event)"
+                  (focus)="onDetailInviteFocus()"
+                  (blur)="closeDetailSuggestions()"
+                  name="detailInvite"
+                  placeholder="Search display name"
+                  autocomplete="off"
+                />
+              </div>
+              @if (detailSuggestOpen() && (detailSuggestions().length || detailSearching())) {
+                <ul class="suggest-list" role="listbox">
+                  @if (detailSearching()) {
+                    <li class="suggest-empty">Searching…</li>
+                  } @else if (detailSuggestions().length === 0) {
+                    <li class="suggest-empty">No matching players</li>
+                  } @else {
+                    @for (hit of detailSuggestions(); track hit.id) {
+                      <li>
+                        <button
+                          type="button"
+                          class="suggest-item"
+                          (mousedown)="$event.preventDefault(); selectDetailPlayer(hit)"
+                        >
+                          <span class="suggest-avatar" aria-hidden="true">{{
+                            initial(hit.display_name)
+                          }}</span>
+                          <span>{{ hit.display_name }}</span>
+                        </button>
+                      </li>
+                    }
+                  }
+                </ul>
+              }
+            </div>
+            <div class="form-actions">
+              <button
+                type="button"
+                class="cta-button"
+                [disabled]="detailBusy() || !detailInviteSelected()"
+                (click)="submitDetailInvite()"
+              >
+                {{ detailBusy() ? 'Sending…' : 'Send invite' }}
+              </button>
+              <button
+                type="button"
+                class="ghost-btn"
+                [disabled]="detailBusy()"
+                (click)="cancelDetailInvite()"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        }
+
+        @if (detailActionError(); as derr) {
+          <p class="save-error">{{ derr }}</p>
+        }
+      </div>
+    } @else {
+      @if (showRegisterForm()) {
+        <form class="team-register-form" (ngSubmit)="submitRegister()">
+          <label class="field-label" for="team-name">Team name</label>
+          <input
+            id="team-name"
+            class="field-input"
+            type="text"
+            [ngModel]="teamName()"
+            (ngModelChange)="onTeamName($event)"
+            name="teamName"
+            required
+            maxlength="80"
+            placeholder="e.g. Night Shift Five"
+            autocomplete="off"
+          />
+
+          <p class="field-label">Invite players (up to 5)</p>
+          <div class="invite-slots">
+            @for (slot of inviteSlots(); track $index; let i = $index) {
+              <div class="invite-slot">
+                <div class="invite-input-row">
+                  <input
+                    class="field-input"
+                    type="text"
+                    [ngModel]="slot.query"
+                    (ngModelChange)="onSlotQuery(i, $event)"
+                    (focus)="onSlotFocus(i)"
+                    (blur)="closeSuggestions(i)"
+                    [name]="'invite-' + i"
+                    [placeholder]="'Player ' + (i + 1) + ' — search display name'"
+                    autocomplete="off"
+                    [attr.aria-autocomplete]="'list'"
+                    [attr.aria-expanded]="slot.open"
+                  />
+                  @if (slot.selected) {
+                    <button
+                      type="button"
+                      class="slot-clear"
+                      (mousedown)="$event.preventDefault(); clearSlot(i)"
+                      aria-label="Clear player"
+                    >
+                      ×
+                    </button>
+                  }
+                </div>
+                @if (slot.open && (slot.suggestions.length || slot.searching)) {
+                  <ul class="suggest-list" role="listbox">
+                    @if (slot.searching) {
+                      <li class="suggest-empty">Searching…</li>
+                    } @else if (slot.suggestions.length === 0) {
+                      <li class="suggest-empty">No matching players</li>
+                    } @else {
+                      @for (hit of slot.suggestions; track hit.id) {
+                        <li>
+                          <button
+                            type="button"
+                            class="suggest-item"
+                            (mousedown)="$event.preventDefault(); selectPlayer(i, hit)"
+                          >
+                            <span class="suggest-avatar" aria-hidden="true">{{
+                              initial(hit.display_name)
+                            }}</span>
+                            <span>{{ hit.display_name }}</span>
+                          </button>
+                        </li>
+                      }
+                    }
+                  </ul>
+                }
+              </div>
+            }
+          </div>
+
+          @if (registerError(); as err) {
+            <p class="save-error">{{ err }}</p>
+          }
+
+          <div class="form-actions">
+            <button
+              type="submit"
+              class="cta-button"
+              [disabled]="registering() || !teamName().trim()"
+            >
+              {{ registering() ? 'Registering…' : 'Create team & send invites' }}
+            </button>
+            <button
+              type="button"
+              class="ghost-btn"
+              (click)="cancelRegisterForm()"
+              [disabled]="registering()"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      }
+
+      @if (teamsLoading()) {
+        <p class="panel-desc">Loading teams…</p>
+      } @else if (teamsError(); as terr) {
+        <p class="save-error">{{ terr }}</p>
+      } @else if (coachTeams().length === 0 && !showRegisterForm()) {
+        <p class="panel-desc">No teams yet — register one to invite players.</p>
+      } @else if (!showRegisterForm()) {
+        <ul class="team-list">
+          @for (team of coachTeams(); track team.id) {
+            <li class="team-row">
+              <button
+                type="button"
+                class="team-row-btn"
+                (click)="openTeamDetail(team.id)"
+              >
+                <div class="team-row-main">
+                  <h2 class="team-name">{{ team.teamName }}</h2>
+                  <p class="meta muted">{{ memberStatusSummary(team) }}</p>
+                </div>
+                <span class="team-open-hint">Manage →</span>
+              </button>
+            </li>
+          }
+        </ul>
+      }
+    }
+  </section>
+}

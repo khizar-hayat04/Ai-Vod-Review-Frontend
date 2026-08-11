@@ -1,0 +1,148 @@
+<div class="workspace-shell">
+  <div class="workspace-top">
+    <app-header [showSearch]="true" [showUserName]="false" />
+  </div>
+
+  <div class="workspace-frame">
+    <aside class="workspace-sidebar" aria-label="Workspace sections">
+      <div class="sidebar-scroll">
+        <p class="sidebar-eyebrow">{{ workspaceLabel() }}</p>
+        <nav class="sidebar-nav">
+          @for (item of navItems(); track item.link) {
+            <a
+              class="sidebar-link"
+              [routerLink]="item.link"
+              routerLinkActive="is-active"
+              [routerLinkActiveOptions]="{ exact: !!item.exact }"
+            >
+              <span class="sidebar-icon" aria-hidden="true">
+                @switch (item.icon) {
+                  @case ('users') {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                      <path
+                        d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                      <circle cx="9" cy="7" r="4" />
+                      <path
+                        d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  }
+                  @case ('calendar') {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                      <rect x="3" y="4" width="18" height="18" rx="1" />
+                      <path d="M16 2v4M8 2v4M3 10h18" stroke-linecap="round" />
+                    </svg>
+                  }
+                  @case ('teams') {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                      <path
+                        d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                      <circle cx="9" cy="7" r="4" />
+                      <path
+                        d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  }
+                  @case ('trend') {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                      <path d="M3 17l6-6 4 4 8-8" stroke-linecap="round" stroke-linejoin="round" />
+                      <path d="M14 7h7v7" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  }
+                  @case ('coaches') {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                      <path
+                        d="M12 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4Z"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                      <path
+                        d="M4 21v-1a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v1"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  }
+                  @case ('watch-later') {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                      <path
+                        d="M6 3.5h12a1 1 0 0 1 1 1V20l-7-3.5L5 20V4.5a1 1 0 0 1 1-1Z"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  }
+                  @case ('profile') {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                      <rect x="3" y="4" width="18" height="16" rx="1" />
+                      <circle cx="9" cy="10" r="2.5" />
+                      <path d="M14 9h5M14 13h5M6 16h12" stroke-linecap="round" />
+                    </svg>
+                  }
+                  @case ('notes') {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                      <path
+                        d="M8 3h7l5 5v13a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"
+                        stroke-linejoin="round"
+                      />
+                      <path d="M15 3v5h5M9 13h6M9 17h6" stroke-linecap="round" />
+                    </svg>
+                  }
+                }
+              </span>
+              <span class="sidebar-label">{{ item.label }}</span>
+            </a>
+          }
+        </nav>
+      </div>
+
+      <div class="sidebar-account" (click)="$event.stopPropagation()">
+        @if (accountMenuOpen()) {
+          <div class="account-menu" role="menu">
+            <a
+              routerLink="/settings"
+              class="account-menu-item"
+              role="menuitem"
+              (click)="closeAccountMenu()"
+            >
+              Settings
+            </a>
+            <button
+              type="button"
+              class="account-menu-item"
+              role="menuitem"
+              (click)="logout()"
+            >
+              Log Out
+            </button>
+          </div>
+        }
+
+        <button
+          type="button"
+          class="account-trigger"
+          (click)="toggleAccountMenu($event)"
+          [attr.aria-expanded]="accountMenuOpen()"
+          aria-haspopup="menu"
+        >
+          <span class="account-avatar" aria-hidden="true">{{ avatarInitial() }}</span>
+          <span class="account-name">{{ displayName() }}</span>
+          <span class="account-chevron" aria-hidden="true">{{ accountMenuOpen() ? '▾' : '▴' }}</span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="workspace-main">
+      <router-outlet />
+    </main>
+  </div>
+</div>

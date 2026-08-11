@@ -33,6 +33,11 @@ export class StreamReviewStageComponent implements OnDestroy, AfterViewChecked {
   @Input() sessionId: string | null = null;
   @Input() coachId: string | null = null;
   @Input() playerId: string | null = null;
+  /**
+   * Team Review Path B: coach is the only presenter — no feed switcher,
+   * no player screen-share, no MediaRecorder pipeline.
+   */
+  @Input() coachPresenterOnly = false;
 
   @ViewChild(VideoReviewComponent) videoReview?: VideoReviewComponent;
 
@@ -51,12 +56,18 @@ export class StreamReviewStageComponent implements OnDestroy, AfterViewChecked {
   );
 
   readonly mainStream = computed(() => {
+    if (this.coachPresenterOnly) {
+      return this.voice.screenStreamForRole('coach');
+    }
     const selected = this.selectedFeed();
     if (!selected) return null;
     return this.voice.screenStreamForRole(selected);
   });
 
   readonly mainFeedLabel = computed(() => {
+    if (this.coachPresenterOnly) {
+      return this.coachActive() ? "Coach's Screen" : null;
+    }
     const selected = this.selectedFeed();
     if (selected === 'coach') return "Coach's Screen";
     if (selected === 'player') return "Player's Screen";
@@ -97,6 +108,8 @@ export class StreamReviewStageComponent implements OnDestroy, AfterViewChecked {
   }
 
   ngAfterViewChecked(): void {
+    // Team stream path: no recording at all.
+    if (this.coachPresenterOnly) return;
     if (this.role !== 'player') return;
 
     const video = this.videoReview?.getVideoElement() ?? null;
@@ -112,6 +125,7 @@ export class StreamReviewStageComponent implements OnDestroy, AfterViewChecked {
   }
 
   ngOnDestroy(): void {
+    if (this.coachPresenterOnly) return;
     if (this.role === 'player') {
       // Keep chunks for now (next prompt uploads); just stop capture.
       this.recorder.stop(false);

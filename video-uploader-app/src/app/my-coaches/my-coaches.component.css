@@ -1,15 +1,16 @@
-:host {
+﻿:host {
   display: block;
-  min-height: 100vh;
-  background: linear-gradient(rgba(9, 12, 20, 0.72), rgba(9, 12, 20, 0.72)),
-    url('/landing-bg-host.jpg') no-repeat center center fixed;
-  background-size: cover;
   color: var(--text-primary);
 }
 
 .workspace-shell {
   width: 100%;
+}
+
+.workspace-shell:not(.is-embedded) {
+  min-height: 100vh;
   padding: var(--page-shell-padding);
+  background: var(--bg-primary);
 }
 
 .brand-header {
@@ -56,13 +57,17 @@
   color: var(--text-primary);
 }
 
+.page-hero {
+  margin-bottom: 0.35rem;
+}
+
 .eyebrow {
   font-family: var(--font-mono);
   color: var(--text-secondary);
-  font-size: 0.8rem;
+  font-size: 0.72rem;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
-  margin: 0 0 0.5rem;
+  letter-spacing: 0.1em;
+  margin: 0 0 0.4rem;
 }
 
 .page-hero h1 {
@@ -114,6 +119,8 @@
   position: relative;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
   padding: clamp(1.5rem, 3vw, 2.25rem);
   max-width: 520px;
 }
@@ -227,6 +234,8 @@
   position: relative;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
   display: flex;
   flex-direction: column;
   min-height: 140px;
@@ -256,6 +265,8 @@
   place-items: center;
   background: var(--bg-surface-alt);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
   font-family: var(--font-heading);
   font-weight: 700;
   font-size: 1.1rem;
@@ -289,26 +300,98 @@
   margin-top: 0.2rem;
 }
 
-.hud-frame::before,
-.hud-frame::after {
-  content: '';
-  position: absolute;
-  width: 14px;
-  height: 14px;
-  border-color: var(--text-primary);
-  border-style: solid;
-  opacity: 0.7;
-  pointer-events: none;
+.invite-banner,
+.teams-panel {
+  position: relative;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
+  padding: clamp(1.15rem, 2.5vw, 1.5rem);
+  margin-bottom: 1.25rem;
 }
 
-.hud-frame::before {
-  top: -1px;
-  left: -1px;
-  border-width: 2px 0 0 2px;
+.invite-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem 1rem;
 }
 
-.hud-frame::after {
-  bottom: -1px;
-  right: -1px;
-  border-width: 0 2px 2px 0;
+.invite-text {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-weight: 700;
+  font-size: 1.05rem;
+  flex: 1 1 16rem;
 }
+
+.invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.ghost-btn {
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 0.55rem 0.85rem;
+  cursor: pointer;
+}
+
+.ghost-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.ghost-btn:disabled,
+.cta-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.panel-desc {
+  margin: 0;
+  color: var(--text-secondary);
+  font-family: var(--font-body);
+  font-size: 0.95rem;
+  line-height: 1.4;
+}
+
+.team-list {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.team-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 0.65rem;
+}
+
+.team-copy {
+  min-width: 0;
+}
+
+.team-name {
+  margin: 0 0 0.2rem;
+  font-family: var(--font-heading);
+  font-weight: 700;
+  font-size: 1.05rem;
+  text-transform: uppercase;
+}
+
+

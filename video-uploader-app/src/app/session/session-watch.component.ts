@@ -10,12 +10,16 @@ import {
   computed,
   signal,
   effect,
+  untracked,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { SessionsService } from '../sessions/sessions.service';
-import { SessionSyncService } from '../sessions/session-sync.service';
+import {
+  PresentParticipant,
+  SessionSyncService,
+} from '../sessions/session-sync.service';
 import { ReviewSession, SessionStatus, SessionType } from '../sessions/session.model';
 import {
   DrawToolSync,
@@ -25,6 +29,7 @@ import {
 } from '../sessions/session-sync.model';
 import { VoiceSessionService } from '../voice/voice-session.service';
 import { AuthService } from '../auth/auth.service';
+import { errorMessage } from '../supabase/supabase-error';
 import { ExplanationsService, ExplanationRow, explanationDisplayTitle } from '../sessions/explanations.service';
 import { ExplanationDrawEventPayload } from '../sessions/explanation.model';
 import { SessionNotesService } from '../sessions/session-notes.service';
@@ -32,8 +37,11 @@ import { SessionProgressService } from '../sessions/session-progress.service';
 import { RecurringMistakesService } from '../sessions/recurring-mistakes.service';
 import { AppHeaderComponent } from '../shared/app-header/app-header.component';
 import { PipOverlayComponent } from '../shared/pip-overlay/pip-overlay.component';
-import { StreamReviewStageComponent } from './stream-review-stage.component';
-import { StreamReviewFeedService } from './stream-review-feed.service';
+import {
+  StreamFeedId,
+  StreamReviewFeedService,
+} from './stream-review-feed.service';
+import { SessionPresenceRosterComponent } from './session-presence-roster.component';
 import { formatSessionElapsed } from './session-timer';
 
 interface WatchStroke {
@@ -64,8 +72,8 @@ const RESUME_END_MARGIN_SEC = 5;
     CommonModule,
     RouterLink,
     PipOverlayComponent,
-    StreamReviewStageComponent,
     AppHeaderComponent,
+    SessionPresenceRosterComponent,
   ],
   templateUrl: './session-watch.component.html',
   styleUrl: './session-watch.component.css',
@@ -75,7 +83,6 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   @ViewChild('canvasEl') canvasElRef?: ElementRef<HTMLCanvasElement>;
   @ViewChild('videoWrapper') videoWrapperRef?: ElementRef<HTMLDivElement>;
   @ViewChild('screenShareVideo') screenShareVideoRef?: ElementRef<HTMLVideoElement>;
-  @ViewChild(StreamReviewStageComponent) streamStage?: StreamReviewStageComponent;
 
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -95,11 +102,40 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   readonly loadError = signal<string | null>(null);
   /** Coach online (stream_review presence). */
   readonly otherPartyOnline = signal(false);
+  /** Full presence roster for team_review; UI shows everyone except self. */
+  readonly presentRoster = signal<PresentParticipant[]>([]);
+  readonly presentOthers = computed(() => {
+    const selfId = this.auth.user()?.id;
+    return this.presentRoster().filter((p) => p.userId && p.userId !== selfId);
+  });
 
   readonly status = computed<SessionStatus | null>(() => this.session()?.status ?? null);
   readonly isStreamReview = computed(
     () =>
       (this.session()?.session_type ?? null) === ('stream_review' satisfies SessionType)
+  );
+  readonly isTeamReview = computed(
+    () =>
+      (this.session()?.session_type ?? null) === ('team_review' satisfies SessionType)
+  );
+  /** Classic Live VOD (coach + player). */
+  readonly isClassicLive = computed(
+    () => (this.session()?.session_type ?? null) === ('live' satisfies SessionType)
+  );
+  /** Team Path B — live screen share, no VOD (same shell as Stream Review). */
+  readonly isTeamStreamMode = computed(
+    () => this.isTeamReview() && !this.session()?.video_url
+  );
+  /** Team Path A — uploaded VOD with multi-player sync. */
+  readonly isTeamVodMode = computed(
+    () => this.isTeamReview() && !!this.session()?.video_url
+  );
+  /**
+   * Stream Review + Team Review stream option share the classic live watch shell
+   * (main screen feed, dual share, notes panel).
+   */
+  readonly isLiveStreamShell = computed(
+    () => this.isStreamReview() || this.isTeamStreamMode()
   );
   readonly isWaiting = computed(() => this.status() === 'awaiting_coach_accept');
   readonly isDeclined = computed(() => this.status() === 'declined');
@@ -120,7 +156,7 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
       this.status() === 'completed'
   );
   readonly showWaitingOverlay = computed(
-    () => this.isWaiting() && !this.isReviewing() && !this.isStreamReview()
+    () => this.isWaiting() && !this.isReviewing()
   );
   /** True until the player clicks once to unlock autoplay for this video element. */
   readonly needsPlaybackUnlock = signal(true);
@@ -161,6 +197,61 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     if (this.voice.isJoined() && !this.isReviewing()) {
       this.ensureSessionTimer();
     }
+  });
+
+  readonly streamSelectedFeed = this.streamFeed.selectedFeed;
+  readonly streamCoachActive = computed(() => this.voice.isRoleSharing('coach'));
+  readonly streamPlayerActive = computed(() => this.voice.isRoleSharing('player'));
+  readonly streamMainStream = computed(() => {
+    if (!this.isLiveStreamShell() || this.isReviewing()) return null;
+    const selected = this.streamSelectedFeed();
+    if (!selected) return null;
+    return this.voice.screenStreamForRole(selected);
+  });
+  readonly streamMainFeedLabel = computed(() => {
+    const selected = this.streamSelectedFeed();
+    if (selected === 'coach') return "Coach's Screen";
+    if (selected === 'player') return "Player's Screen";
+    return null;
+  });
+
+  private prevStreamCoachActive = false;
+  private prevStreamPlayerActive = false;
+
+  /** Auto-select / clear main feed when either side starts or stops sharing. */
+  private readonly watchStreamFeedLifecycle = effect(() => {
+    if (!this.isLiveStreamShell() || this.isReviewing()) return;
+    const coachActive = this.streamCoachActive();
+    const playerActive = this.streamPlayerActive();
+
+    untracked(() => {
+      if (coachActive && !this.prevStreamCoachActive) {
+        this.streamFeed.onShareStarted('coach', this.sessionSync);
+      } else if (!coachActive && this.prevStreamCoachActive) {
+        this.streamFeed.onShareStopped('coach', playerActive, this.sessionSync);
+      }
+
+      if (playerActive && !this.prevStreamPlayerActive) {
+        this.streamFeed.onShareStarted('player', this.sessionSync);
+      } else if (!playerActive && this.prevStreamPlayerActive) {
+        this.streamFeed.onShareStopped('player', coachActive, this.sessionSync);
+      }
+
+      this.prevStreamCoachActive = coachActive;
+      this.prevStreamPlayerActive = playerActive;
+      this.cdr.markForCheck();
+    });
+  });
+
+  /** Keep the main-player feed playing when the selected share attaches. */
+  private readonly watchMainScreenShare = effect(() => {
+    const stream = this.streamMainStream();
+    if (!stream || !this.isLiveStreamShell() || this.isReviewing()) return;
+    queueMicrotask(() => {
+      this.playScreenShareVideo();
+      this.canvasReady = false;
+      this.cdr.markForCheck();
+    });
   });
 
   duration = 0;
@@ -268,6 +359,25 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     void this.voice.leave();
   }
 
+  selectStreamFeed(feed: StreamFeedId): void {
+    if (!this.isLiveStreamShell() || this.isReviewing()) return;
+    if (feed === 'coach' && !this.streamCoachActive()) return;
+    if (feed === 'player' && !this.streamPlayerActive()) return;
+    this.streamFeed.chooseFeed(feed, this.sessionSync);
+    this.cdr.markForCheck();
+  }
+
+  toggleStreamScreenShare(): void {
+    if (!this.isLiveStreamShell() || this.isReviewing()) return;
+    if (!this.voice.enabled || !this.voice.isJoined()) return;
+    if (this.voice.isScreenSharing()) {
+      this.voice.stopScreenShare();
+    } else {
+      this.voice.startScreenShare();
+    }
+    this.cdr.markForCheck();
+  }
+
   formatElapsed(totalSeconds: number): string {
     return formatSessionElapsed(totalSeconds);
   }
@@ -300,7 +410,14 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     try {
       let row = await this.sessions.getSession(sessionId);
       if (!row) {
-        this.loadError.set('Session not found, or you do not have access.');
+        // Common when player_id is still null and claim RLS SQL was not applied:
+        // team_review / stream_review / solo_recording coach-upload shares.
+        this.loadError.set(
+          'Session not found, or you do not have access. ' +
+            'Confirm you are logged in as a player. For Recorded Review links where the coach ' +
+            'uploaded the video, run supabase/solo_recording_claim.sql in Supabase. ' +
+            'For Team Review, also run team_review.sql.'
+        );
         return;
       }
 
@@ -311,27 +428,50 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
         row = claimed;
       }
 
+      // solo_recording: coach-uploaded VODs start with null player_id — claim on watch open.
+      if (
+        row.session_type === 'solo_recording' &&
+        (row.status === 'reviewing' || row.status === 'completed')
+      ) {
+        const claimed = await this.claimSoloRecordingIfNeeded(row);
+        if (!claimed) return;
+        row = claimed;
+      }
+
+      // team_review: insert session_participants (cap 5); rejoin is a no-op.
+      if (row.session_type === 'team_review' && row.status === 'live') {
+        const joined = await this.joinTeamReviewIfNeeded(row);
+        if (!joined) return;
+        row = joined;
+      }
+
       this.session.set(row);
+
+      // Recorded review still in coach-only pass — wait page, not live mirror.
+      if (row.session_type === 'solo_recording' && row.status === 'live') {
+        await this.router.navigate(['/session', sessionId, 'solo-waiting']);
+        return;
+      }
 
       const isReviewAccess =
         row.status === 'reviewing' || row.status === 'completed';
-      const isStreamLive =
-        row.session_type === 'stream_review' && row.status === 'live';
+      /** Stream / team stream / classic live: track presence for the avatar roster. */
+      const trackCoachPresence =
+        row.status === 'live' &&
+        (row.session_type === 'stream_review' ||
+          row.session_type === 'live' ||
+          (row.session_type === 'team_review' && !row.video_url));
 
       if (isReviewAccess) {
         // Direct open from workspace (or post-live reviewing) — no live voice/sync.
         this.enterReviewMode();
       } else if (row.status !== 'declined') {
         this.maybeJoinVoice(row.status);
-        if (!isStreamLive) {
-          this.startStatusPoll(sessionId);
-        }
+        this.startStatusPoll(sessionId);
       }
 
-      if (!isStreamLive) {
-        void this.loadExplanationMarkers(sessionId);
-        void this.loadSessionNotes(sessionId);
-      }
+      void this.loadExplanationMarkers(sessionId);
+      void this.loadSessionNotes(sessionId);
 
       this.statusChannel = this.sessions.subscribeToSession(sessionId, (updated) => {
         this.session.set(updated);
@@ -362,22 +502,27 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
               this.cdr.markForCheck();
               return;
             }
-            if (this.isStreamReview()) {
-              this.streamStage?.applyRemoteSync(event);
-              return;
-            }
             this.applySyncEvent(event);
           },
           {
             role: 'player',
             userId: user?.id,
             displayName: this.auth.profile()?.display_name || 'Player',
-            onCoachPresence: isStreamLive
+            onCoachPresence: trackCoachPresence
               ? (online) => {
                   this.otherPartyOnline.set(online);
                   this.cdr.markForCheck();
                 }
               : undefined,
+            onRosterSync:
+              row.session_type === 'team_review' ||
+              row.session_type === 'stream_review' ||
+              row.session_type === 'live'
+                ? (roster) => {
+                    this.presentRoster.set(roster);
+                    this.cdr.markForCheck();
+                  }
+                : undefined,
           }
         );
       }
@@ -385,7 +530,7 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
       console.error('Failed to load session', err);
       const message = err instanceof Error ? err.message : '';
       this.loadError.set(
-        message.includes('another student')
+        message.includes('another student') || message.includes('full')
           ? message
           : 'Could not load this session.'
       );
@@ -422,6 +567,62 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
           ? err.message
           : 'This session already belongs to another student.';
       this.loadError.set(message);
+      return null;
+    }
+  }
+
+  /**
+   * Claim coach-uploaded solo_recording sessions so notes/flags/explanations RLS apply.
+   */
+  private async claimSoloRecordingIfNeeded(
+    row: ReviewSession
+  ): Promise<ReviewSession | null> {
+    const user = this.auth.user();
+    if (!user) {
+      this.loadError.set('You must be logged in to open this recording.');
+      return null;
+    }
+    if (row.player_id && row.player_id !== user.id) {
+      this.loadError.set('This session already belongs to another student.');
+      return null;
+    }
+    if (row.player_id === user.id) {
+      return row;
+    }
+    try {
+      return await this.sessions.claimSoloRecordingPlayer(row.id, user.id);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Could not claim this recording.';
+      this.loadError.set(message);
+      return null;
+    }
+  }
+
+  /**
+   * Seat the player in session_participants (max 5). Rejoin is silent.
+   * Returns the session, or null when the room is full / access denied.
+   */
+  private async joinTeamReviewIfNeeded(
+    row: ReviewSession
+  ): Promise<ReviewSession | null> {
+    const user = this.auth.user();
+    if (!user) {
+      this.loadError.set('You must be logged in to join this session.');
+      return null;
+    }
+    try {
+      return await this.sessions.joinTeamReviewParticipant(row.id, user.id);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Could not join this team review.';
+      this.loadError.set(
+        message.toLowerCase().includes('full')
+          ? 'This session is full'
+          : message
+      );
       return null;
     }
   }
@@ -516,6 +717,7 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
 
     if (this.sessionId) {
       void this.loadExplanationMarkers(this.sessionId);
+      void this.loadSessionNotes(this.sessionId);
     }
     void this.beginProgressTracking();
     this.cdr.markForCheck();
@@ -1104,11 +1306,16 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     this.leaveError.set(null);
     this.stopExplanationPlayback({ clearDrawings: true });
     try {
-      await this.sessions.updateStatus(this.sessionId, 'completed');
-      await this.router.navigate(['/my-coaches']);
+      // Players can't update team_review session status (RLS). Just leave the room.
+      if (!this.isTeamReview()) {
+        await this.sessions.updateStatus(this.sessionId, 'completed');
+      }
+      void this.sessionSync.leave();
+      void this.voice.leave();
+      await this.router.navigate(['/workspace/coaches']);
     } catch (err) {
       console.error('[watch] leave session failed', err);
-      this.leaveError.set(err instanceof Error ? err.message : String(err));
+      this.leaveError.set(errorMessage(err, 'Could not leave session.'));
       this.leavingSession.set(false);
       this.cdr.markForCheck();
     }

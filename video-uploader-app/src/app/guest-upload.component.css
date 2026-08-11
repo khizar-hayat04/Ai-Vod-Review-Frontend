@@ -1,7 +1,7 @@
-:host {
+﻿:host {
   display: block;
   min-height: 100vh;
-  background: linear-gradient(rgba(9, 12, 20, 0.55), rgba(9, 12, 20, 0.55)), url('/landing-bg-Guest.jpg') no-repeat center/cover;
+  background: var(--bg-primary);
   color: var(--text-primary);
 }
 
@@ -38,27 +38,17 @@
 .guest-panel {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
   padding: clamp(1.5rem, 3vw, 2.5rem);
   width: 100%;
-  max-width: 640px;
-}
-
-.upload-row {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-  flex-wrap: wrap;
-}
-
-.upload-row input[type="file"] {
-  color: var(--text-secondary);
-  font-family: var(--font-body);
 }
 
 .cta-button {
   background: var(--text-primary);
   color: var(--bg-primary);
   border: none;
+  border-radius: var(--radius-control, 12px);
   font-family: var(--font-heading);
   font-weight: 600;
   font-size: 1rem;
@@ -98,6 +88,8 @@
   height: 6px;
   background: var(--bg-surface-alt);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
   margin-top: 0.5rem;
   overflow: hidden;
 }
@@ -130,6 +122,8 @@
   width: 100%;
   background: var(--bg-surface-alt);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
   color: var(--text-primary);
   padding: 0.9rem 1.1rem;
   font-family: var(--font-mono);

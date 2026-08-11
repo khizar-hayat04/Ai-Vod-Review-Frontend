@@ -6,10 +6,18 @@ import { SessionWatchComponent } from './session/session-watch.component';
 import { HostLiveComponent } from './session/host-live.component';
 import { LoginComponent } from './auth/login.component';
 import { SignupComponent } from './auth/signup.component';
+import { WorkspaceShellComponent } from './workspace/workspace-shell.component';
+import { WorkspaceHomeRedirectComponent } from './workspace/workspace-home-redirect.component';
 import { WorkspaceComponent } from './workspace/workspace.component';
 import { WorkspaceStudentComponent } from './workspace/workspace-student.component';
+import { WorkspaceCalendarPageComponent } from './workspace/workspace-calendar-page.component';
+import { WorkspaceTeamsPageComponent } from './workspace/workspace-teams-page.component';
+import { WorkspaceImprovementComponent } from './workspace/workspace-improvement.component';
 import { MyCoachesComponent } from './my-coaches/my-coaches.component';
 import { MyCoachesCoachComponent } from './my-coaches/my-coaches-coach.component';
+import { PlayerNotesComponent } from './workspace/player-notes.component';
+import { PlayerWatchLaterComponent } from './workspace/player-watch-later.component';
+import { PlayerProfilePageComponent } from './workspace/player-profile-page.component';
 import { SoloWaitingComponent } from './session/solo-waiting.component';
 import { SettingsComponent } from './settings/settings.component';
 import { ProfileHubComponent } from './profile/profile-hub.component';
@@ -28,23 +36,76 @@ export const routes: Routes = [
   { path: 'host/:sessionId', component: HostComponent, canActivate: [authGuard, coachGuard] },
   {
     path: 'workspace',
-    component: WorkspaceComponent,
-    canActivate: [authGuard, coachGuard],
+    component: WorkspaceShellComponent,
+    canActivate: [authGuard],
+    children: [
+      { path: '', pathMatch: 'full', component: WorkspaceHomeRedirectComponent },
+      // Coach
+      {
+        path: 'students',
+        component: WorkspaceComponent,
+        canActivate: [coachGuard],
+      },
+      {
+        path: 'students/:playerId',
+        component: WorkspaceStudentComponent,
+        canActivate: [coachGuard],
+      },
+      {
+        path: 'calendar',
+        component: WorkspaceCalendarPageComponent,
+        canActivate: [coachGuard],
+      },
+      {
+        path: 'teams',
+        component: WorkspaceTeamsPageComponent,
+        canActivate: [authGuard],
+      },
+      {
+        path: 'improvement',
+        component: WorkspaceImprovementComponent,
+        canActivate: [coachGuard],
+      },
+      // Player
+      {
+        path: 'coaches',
+        component: MyCoachesComponent,
+        canActivate: [playerGuard],
+      },
+      {
+        path: 'coaches/:coachId',
+        component: MyCoachesCoachComponent,
+        canActivate: [playerGuard],
+      },
+      {
+        path: 'watch-later',
+        component: PlayerWatchLaterComponent,
+        canActivate: [playerGuard],
+      },
+      {
+        path: 'profile',
+        component: PlayerProfilePageComponent,
+        canActivate: [playerGuard],
+      },
+      {
+        path: 'notes',
+        component: PlayerNotesComponent,
+        canActivate: [playerGuard],
+      },
+      // Legacy detail path
+      {
+        path: 'student/:playerId',
+        redirectTo: 'students/:playerId',
+        pathMatch: 'full',
+      },
+    ],
   },
-  {
-    path: 'workspace/student/:playerId',
-    component: WorkspaceStudentComponent,
-    canActivate: [authGuard, coachGuard],
-  },
-  {
-    path: 'my-coaches',
-    component: MyCoachesComponent,
-    canActivate: [authGuard, playerGuard],
-  },
+  // Legacy player routes → workspace shell
+  { path: 'my-coaches', redirectTo: 'workspace/coaches', pathMatch: 'full' },
   {
     path: 'my-coaches/coach/:coachId',
-    component: MyCoachesCoachComponent,
-    canActivate: [authGuard, playerGuard],
+    redirectTo: 'workspace/coaches/:coachId',
+    pathMatch: 'full',
   },
   {
     path: 'profile',

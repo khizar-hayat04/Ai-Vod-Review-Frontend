@@ -1,9 +1,7 @@
-:host {
+﻿:host {
   display: block;
   min-height: 100vh;
-  background: linear-gradient(rgba(9, 12, 20, 0.72), rgba(9, 12, 20, 0.72)),
-    url('/landing-bg-host.jpg') no-repeat center center fixed;
-  background-size: cover;
+  background: var(--bg-primary);
   color: var(--text-primary);
 }
 
@@ -83,8 +81,9 @@
   position: relative;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
   padding: clamp(1.25rem, 2.5vw, 1.75rem);
-  max-width: 720px;
   box-sizing: border-box;
 }
 
@@ -230,26 +229,4 @@
   cursor: pointer;
 }
 
-.hud-frame::before,
-.hud-frame::after {
-  content: '';
-  position: absolute;
-  width: 14px;
-  height: 14px;
-  border-color: var(--text-primary);
-  border-style: solid;
-  opacity: 0.7;
-  pointer-events: none;
-}
 
-.hud-frame::before {
-  top: -1px;
-  left: -1px;
-  border-width: 2px 0 0 2px;
-}
-
-.hud-frame::after {
-  bottom: -1px;
-  right: -1px;
-  border-width: 0 2px 2px 0;
-}

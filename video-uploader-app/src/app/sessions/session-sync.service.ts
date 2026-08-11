@@ -11,6 +11,19 @@ export interface SessionPresenceMeta {
   displayName?: string;
 }
 
+/** One connected person on the session Realtime Presence channel. */
+export interface PresentParticipant {
+  userId: string;
+  displayName: string;
+  role: SessionPresenceRole;
+}
+
+type PresenceMetaPayload = {
+  role?: string;
+  user_id?: string | null;
+  display_name?: string | null;
+};
+
 export interface JoinSessionChannelOptions {
   onEvent?: (event: SessionSyncEvent) => void;
   /** When set, track local presence and/or listen for presence sync. */
@@ -18,11 +31,13 @@ export interface JoinSessionChannelOptions {
     track?: boolean;
     onSync?: (playerOnline: boolean) => void;
     onCoachSync?: (coachOnline: boolean) => void;
+    /** Full roster of connected coach + players (deduped by userId). */
+    onRosterSync?: (roster: PresentParticipant[]) => void;
   };
 }
 
 /**
- * Broadcast + presence channel for live review sync (coach ↔ player).
+ * Broadcast + presence channel for live review sync (coach ↔ player(s)).
  * Channel name: session:{sessionId}
  */
 @Injectable({ providedIn: 'root' })
@@ -33,11 +48,17 @@ export class SessionSyncService {
 
   async joinBroadcaster(
     sessionId: string,
-    onEvent?: (event: SessionSyncEvent) => void
+    onEvent?: (event: SessionSyncEvent) => void,
+    coach?: SessionPresenceMeta
   ): Promise<void> {
     await this.joinChannel(sessionId, {
       onEvent,
-      presence: { role: 'coach', track: true },
+      presence: {
+        role: 'coach',
+        userId: coach?.userId,
+        displayName: coach?.displayName,
+        track: true,
+      },
     });
   }
 
@@ -46,6 +67,7 @@ export class SessionSyncService {
     onEvent: (event: SessionSyncEvent) => void,
     presence?: SessionPresenceMeta & {
       onCoachPresence?: (online: boolean) => void;
+      onRosterSync?: (roster: PresentParticipant[]) => void;
     }
   ): Promise<void> {
     await this.joinChannel(sessionId, {
@@ -55,6 +77,7 @@ export class SessionSyncService {
             ...presence,
             track: true,
             onCoachSync: presence.onCoachPresence,
+            onRosterSync: presence.onRosterSync,
           }
         : { role: 'player', track: true },
     });
@@ -66,6 +89,7 @@ export class SessionSyncService {
     args: {
       onPlayerPresence: (online: boolean) => void;
       onEvent?: (event: SessionSyncEvent) => void;
+      onRosterSync?: (roster: PresentParticipant[]) => void;
       coach?: SessionPresenceMeta;
     }
   ): Promise<void> {
@@ -77,6 +101,7 @@ export class SessionSyncService {
         displayName: args.coach?.displayName,
         track: true,
         onSync: args.onPlayerPresence,
+        onRosterSync: args.onRosterSync,
       },
     });
   }
@@ -105,13 +130,21 @@ export class SessionSyncService {
       });
     }
 
-    if (options.presence?.onSync || options.presence?.onCoachSync) {
+    const wantsPresenceReport =
+      !!options.presence?.onSync ||
+      !!options.presence?.onCoachSync ||
+      !!options.presence?.onRosterSync;
+
+    if (wantsPresenceReport) {
       const report = () => {
         if (options.presence?.onSync) {
           options.presence.onSync(this.hasPlayerPresence());
         }
         if (options.presence?.onCoachSync) {
           options.presence.onCoachSync(this.hasCoachPresence());
+        }
+        if (options.presence?.onRosterSync) {
+          options.presence.onRosterSync(this.listPresentParticipants());
         }
       };
       this.channel.on('presence', { event: 'sync' }, report);
@@ -137,6 +170,9 @@ export class SessionSyncService {
             if (options.presence?.onCoachSync) {
               options.presence.onCoachSync(this.hasCoachPresence());
             }
+            if (options.presence?.onRosterSync) {
+              options.presence.onRosterSync(this.listPresentParticipants());
+            }
             resolve();
           } catch (err) {
             reject(err);
@@ -155,6 +191,29 @@ export class SessionSyncService {
 
   hasCoachPresence(): boolean {
     return this.hasRolePresence('coach');
+  }
+
+  /** Deduped roster of everyone currently tracked on the channel. */
+  listPresentParticipants(): PresentParticipant[] {
+    const state = (this.channel?.presenceState() ?? {}) as RealtimePresenceState<PresenceMetaPayload>;
+    const byId = new Map<string, PresentParticipant>();
+
+    for (const metas of Object.values(state)) {
+      for (const meta of metas) {
+        const userId = meta?.user_id?.trim();
+        if (!userId) continue;
+        const role: SessionPresenceRole =
+          meta?.role === 'coach' ? 'coach' : 'player';
+        const displayName =
+          meta?.display_name?.trim() || (role === 'coach' ? 'Coach' : 'Player');
+        byId.set(userId, { userId, displayName, role });
+      }
+    }
+
+    return [...byId.values()].sort((a, b) => {
+      if (a.role !== b.role) return a.role === 'coach' ? -1 : 1;
+      return a.displayName.localeCompare(b.displayName);
+    });
   }
 
   private hasRolePresence(role: SessionPresenceRole): boolean {

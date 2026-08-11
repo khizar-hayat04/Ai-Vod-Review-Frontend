@@ -565,6 +565,38 @@ export class WorkspaceService {
     if (error) throw error;
   }
 
+  /**
+   * All of a player's private reflection notes across coaches (non-empty only).
+   */
+  async listAllPlayerNotes(playerId: string): Promise<
+    Array<{ coachId: string; coachName: string; notes: string; updatedAt: string | null }>
+  > {
+    const { data, error } = await this.supabase
+      .from('player_coach_notes')
+      .select('coach_id, notes, updated_at, coach:profiles!coach_id(display_name)')
+      .eq('player_id', playerId)
+      .order('updated_at', { ascending: false });
+    if (error) throw error;
+
+    return ((data ?? []) as Array<{
+      coach_id: string;
+      notes: string | null;
+      updated_at: string | null;
+      coach?: { display_name: string | null } | { display_name: string | null }[] | null;
+    }>)
+      .map((row) => {
+        const coach = Array.isArray(row.coach) ? row.coach[0] : row.coach;
+        const notes = (row.notes ?? '').toString().trim();
+        return {
+          coachId: row.coach_id,
+          coachName: coach?.display_name?.trim() || 'Coach',
+          notes,
+          updatedAt: row.updated_at,
+        };
+      })
+      .filter((row) => row.notes.length > 0);
+  }
+
   private async listNotesForCoach(coachId: string): Promise<CoachNoteRow[]> {
     const { data, error } = await this.supabase
       .from('coach_student_notes')

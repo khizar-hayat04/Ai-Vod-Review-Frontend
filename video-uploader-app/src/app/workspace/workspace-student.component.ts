@@ -4,7 +4,6 @@ import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { AuthService } from '../auth/auth.service';
 import { SessionsService } from '../sessions/sessions.service';
-import { AppHeaderComponent } from '../shared/app-header/app-header.component';
 import { errorMessage } from '../supabase/supabase-error';
 import { ValorantStatsPanelComponent } from '../valorant/valorant-stats-panel.component';
 import { WorkspaceService } from './workspace.service';
@@ -28,7 +27,6 @@ type SessionSortKey = 'date' | 'length' | 'mistakes';
     FormsModule,
     RouterLink,
     ValorantStatsPanelComponent,
-    AppHeaderComponent,
   ],
   templateUrl: './workspace-student.component.html',
   styleUrl: './workspace-student.component.css',

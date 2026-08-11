@@ -1,35 +1,39 @@
-<div class="workspace-shell">
-  <app-header />
-
+<div class="workspace-shell is-embedded">
   @if (loading()) {
     <p class="status-line">Loading coach…</p>
   } @else if (error()) {
     <section class="panel hud-frame">
       <p class="empty-title">Couldn't open coach</p>
       <p class="empty-desc">{{ error() }}</p>
-      <a routerLink="/my-coaches" class="cta-button">Back to Workspace</a>
+      <a routerLink="/workspace/coaches" class="cta-button">Back to My Coaches</a>
     </section>
   } @else if (detail(); as d) {
-    <section class="page-hero">
-      <p class="eyebrow">COACH</p>
-      <div class="title-row">
-        <span class="avatar" aria-hidden="true">{{ initial(d.displayName) }}</span>
-        <h1>{{ d.displayName }}</h1>
-      </div>
+    <section class="title-row page-identity">
+      <span class="avatar" aria-hidden="true">{{ initial(d.displayName) }}</span>
+      <h1>{{ d.displayName }}</h1>
     </section>
 
     <section class="stats-row">
       <article class="stat-card hud-frame">
         <p class="stat-label">Sessions</p>
-        <p class="stat-value">{{ d.sessionCount }}</p>
+        <div class="stat-value-row">
+          <p class="stat-value">{{ d.sessionCount }}</p>
+          <span class="stat-trend">total</span>
+        </div>
       </article>
       <article class="stat-card hud-frame">
-        <p class="stat-label">Mistakes flagged</p>
-        <p class="stat-value">{{ d.mistakeCount }}</p>
+        <p class="stat-label">Mistakes Flagged</p>
+        <div class="stat-value-row">
+          <p class="stat-value">{{ d.mistakeCount }}</p>
+          <span class="stat-trend">logged</span>
+        </div>
       </article>
       <article class="stat-card hud-frame">
-        <p class="stat-label">Training time</p>
-        <p class="stat-value">{{ formatTrainingTime(d.trainingSeconds) }}</p>
+        <p class="stat-label">Training Time</p>
+        <div class="stat-value-row">
+          <p class="stat-value">{{ formatTrainingTime(d.trainingSeconds) }}</p>
+          <span class="stat-trend">tracked</span>
+        </div>
       </article>
     </section>
 
@@ -81,7 +85,10 @@
     <div class="detail-columns">
       <section class="panel hud-frame sessions-panel">
         <div class="sessions-heading">
-          <p class="panel-title">Sessions</p>
+          <div class="panel-heading">
+            <p class="panel-eyebrow">History</p>
+            <p class="panel-title">Sessions</p>
+          </div>
           @if (d.sessions.length > 0) {
             <div class="session-sort" role="group" aria-label="Sort sessions">
               <span class="session-sort-label">Sort</span>
@@ -148,6 +155,42 @@
                   </a>
                   <button
                     type="button"
+                    class="session-bookmark"
+                    [class.is-saved]="isWatchLaterSaved(session.sessionId)"
+                    (click)="toggleWatchLater(session, $event)"
+                    [disabled]="watchLaterBusyId() === session.sessionId"
+                    [attr.aria-label]="
+                      isWatchLaterSaved(session.sessionId)
+                        ? 'Remove from Watch Later'
+                        : 'Save to Watch Later'
+                    "
+                    [attr.aria-pressed]="isWatchLaterSaved(session.sessionId)"
+                    [title]="
+                      isWatchLaterSaved(session.sessionId)
+                        ? 'Saved to Watch Later'
+                        : 'Watch Later'
+                    "
+                  >
+                    @if (isWatchLaterSaved(session.sessionId)) {
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path
+                          d="M6 3.5h12a1 1 0 0 1 1 1V20l-7-3.5L5 20V4.5a1 1 0 0 1 1-1Z"
+                          fill="currentColor"
+                        />
+                      </svg>
+                    } @else {
+                      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path
+                          d="M6 3.5h12a1 1 0 0 1 1 1V20l-7-3.5L5 20V4.5a1 1 0 0 1 1-1Z"
+                          stroke="currentColor"
+                          stroke-width="1.75"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                    }
+                  </button>
+                  <button
+                    type="button"
                     class="session-remove"
                     (click)="removeSession(session, $event)"
                     [disabled]="deletingSessionId() === session.sessionId"
@@ -205,7 +248,10 @@
 
       <div class="side-column">
         <section class="panel hud-frame top-mistakes-panel">
-          <p class="panel-title">Top Mistakes</p>
+          <div class="panel-heading">
+            <p class="panel-eyebrow">Patterns</p>
+            <p class="panel-title">Top Mistakes</p>
+          </div>
           @if (topMistakesLoading()) {
             <p class="panel-desc">Finding patterns…</p>
           } @else if (topMistakesError()) {
@@ -245,7 +291,10 @@
         </section>
 
         <section class="panel hud-frame good-plays-panel">
-          <p class="panel-title">Good Plays</p>
+          <div class="panel-heading">
+            <p class="panel-eyebrow">Highlights</p>
+            <p class="panel-title">Good Plays</p>
+          </div>
           @if (goodPlaysLoading()) {
             <p class="panel-desc">Finding patterns…</p>
           } @else if (goodPlaysError()) {
@@ -285,7 +334,10 @@
     </div>
 
     <section class="panel hud-frame trend-panel">
-      <p class="panel-title">Mistake Trend</p>
+      <div class="panel-heading">
+        <p class="panel-eyebrow">Progress</p>
+        <p class="panel-title">Mistake Trend</p>
+      </div>
       @if (trend(); as chart) {
         <svg
           class="trend-chart"

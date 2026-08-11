@@ -8,16 +8,23 @@
     <section class="state-panel hud-frame">
       <p class="state-title">Unable to open waiting room</p>
       <p class="state-desc">{{ error() }}</p>
-      <a routerLink="/my-coaches" class="btn-primary">Back</a>
+      <a routerLink="/workspace" class="btn-primary">Go to Workspace</a>
     </section>
   } @else {
-    <div class="status-overlay" role="status" aria-live="polite">
+    <div class="waiting-stage" role="status" aria-live="polite">
       <div class="overlay-card hud-frame">
         <span class="pulse-dot" aria-hidden="true"></span>
         <p class="overlay-title">
           The coach is still reviewing your gameplay — you'll be notified when it's ready.
         </p>
-        <p class="overlay-desc">Stay on this page — it updates automatically.</p>
+        <p class="overlay-desc">
+          You can leave this page and browse the site. When the review is finished, open the
+          notification to start watching.
+        </p>
+        <div class="waiting-actions">
+          <a routerLink="/workspace" class="btn-primary">Go to Workspace</a>
+          <a routerLink="/" class="btn-secondary">Home</a>
+        </div>
       </div>
     </div>
   }

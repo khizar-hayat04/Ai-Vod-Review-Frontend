@@ -7,9 +7,9 @@ export interface CoachImprovedStudent {
   displayName?: string;
   /** Public anonymized label, e.g. "Student A". */
   label?: string;
-  baselineRankTier: number;
-  currentRankTier: number;
-  rankDelta: number;
+  baselineRankTier: number | null;
+  currentRankTier: number | null;
+  rankDelta: number | null;
   baselineRankLabel: string | null;
   currentRankLabel: string | null;
   baselineKd: number | null;
@@ -18,13 +18,18 @@ export interface CoachImprovedStudent {
   currentWinRate: number | null;
   baselineRr?: number | null;
   currentRr?: number | null;
+  /** False when current Valorant stats could not be loaded. */
+  statsAvailable?: boolean;
 }
 
 export interface CoachImprovementStats {
   studentsWithBaseline: number;
   studentsRankedUp: number;
   headline: string;
+  /** Positive rank-ups only (graphs / public proof points). */
   improved: CoachImprovedStudent[];
+  /** Every baseline student for the coach's private improvement dashboard. */
+  roster?: CoachImprovedStudent[];
 }
 
 export interface CoachPublicProfile {

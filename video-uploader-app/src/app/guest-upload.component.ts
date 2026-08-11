@@ -8,13 +8,14 @@ import {
   inject,
 } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
-import { HttpClient, HttpEventType, HttpEvent } from '@angular/common/http';
 import { CommonModule } from '@angular/common';
-import { timeout, catchError } from 'rxjs/operators';
-import { throwError, Subscription } from 'rxjs';
 import { AuthService } from './auth/auth.service';
 import { SessionsService } from './sessions/sessions.service';
 import { API_BASE_URL } from './api.config';
+import {
+  ResumableUploadService,
+  ResumableUploadSession,
+} from './shared/resumable-upload.service';
 
 @Component({
   selector: 'app-guest-upload',
@@ -29,19 +30,18 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
   private readonly auth = inject(AuthService);
   private readonly sessions = inject(SessionsService);
   private readonly router = inject(Router);
+  private readonly resumableUploads = inject(ResumableUploadService);
 
   sessionId: string | null = null;
   selectedFile: File | null = null;
-  uploadState: 'idle' | 'uploading' | 'done' | 'error' = 'idle';
+  uploadState: 'idle' | 'uploading' | 'paused' | 'done' | 'error' = 'idle';
   uploadProgress = 0;
   errorMessage = '';
-  private uploadSub: Subscription | null = null;
-  // TEMP: see api.config.ts — switch back to Render before deploying.
+  private resumable: ResumableUploadSession | null = null;
   private readonly apiBaseUrl = API_BASE_URL;
 
   constructor(
     private route: ActivatedRoute,
-    private http: HttpClient,
     private cdr: ChangeDetectorRef
   ) {}
 
@@ -58,11 +58,58 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
 
   onFileSelected(event: Event) {
     const input = event.target as HTMLInputElement;
-    this.selectedFile = input.files?.[0] ?? null;
+    const next = input.files?.[0] ?? null;
+    if (next !== this.selectedFile) {
+      void this.resumable?.cancel();
+      this.resumable = null;
+      this.uploadProgress = 0;
+      if (this.uploadState === 'paused' || this.uploadState === 'error') {
+        this.uploadState = 'idle';
+      }
+    }
+    this.selectedFile = next;
+    if (this.selectedFile) {
+      this.errorMessage = '';
+    }
+    this.cdr.markForCheck();
+  }
+
+  openFilePicker(): void {
+    if (this.uploadState === 'uploading') return;
+    this.fileInputRef?.nativeElement.click();
+  }
+
+  /** Pause; keep completed chunks so Resume continues from the same %. */
+  stopUpload(): void {
+    if (this.uploadState !== 'uploading') return;
+    this.resumable?.stop();
+    this.uploadState = 'paused';
+    this.uploadProgress = this.resumable?.progress ?? this.uploadProgress;
+    this.errorMessage = '';
+    this.cdr.markForCheck();
+  }
+
+  /** Clear selection and discard partial upload. */
+  async cancelFileSelection(): Promise<void> {
+    await this.resumable?.cancel();
+    this.resumable = null;
+    this.uploadState = 'idle';
+    this.uploadProgress = 0;
+    this.selectedFile = null;
+    this.errorMessage = '';
+    const input = this.fileInputRef?.nativeElement;
+    if (input) input.value = '';
+    this.cdr.markForCheck();
+  }
+
+  /** @deprecated alias kept for any leftover template refs */
+  cancelUpload() {
+    void this.cancelFileSelection();
   }
 
   upload() {
     if (!this.selectedFile || !this.sessionId) return;
+    if (this.uploadState === 'uploading') return;
 
     const user = this.auth.user();
     if (!user) {
@@ -71,54 +118,44 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
       return;
     }
 
-    this.uploadState = 'uploading';
-    this.uploadProgress = 0;
-    this.errorMessage = '';
-
     const sessionId = this.sessionId;
-    const formData = new FormData();
-    formData.append('file', this.selectedFile);
+    this.errorMessage = '';
+    this.uploadState = 'uploading';
 
-    this.uploadSub = this.http
-      .post<{ message?: string; filename?: string; url?: string; video_url?: string }>(
-        `${this.apiBaseUrl}/sessions/${sessionId}/upload`,
-        formData,
-        { reportProgress: true, observe: 'events' }
-      )
-      .pipe(
-        timeout(120000),
-        catchError((err) => {
-          console.error('Upload failed or timed out', err);
-          return throwError(() => err);
-        })
-      )
-      .subscribe({
-        next: (event: HttpEvent<{ message?: string; filename?: string; url?: string; video_url?: string }>) => {
-          if (event.type === HttpEventType.UploadProgress && event.total) {
-            this.uploadProgress = Math.round((event.loaded / event.total) * 100);
-            this.cdr.markForCheck();
-          } else if (event.type === HttpEventType.Response) {
-            void this.finishUpload(
-              sessionId,
-              user.id,
-              event.body?.video_url || event.body?.url || event.body?.filename
-            );
-          }
-        },
-        error: (err) => {
-          this.uploadState = 'error';
-          this.uploadSub = null;
-          this.errorMessage =
-            err.name === 'TimeoutError'
-              ? 'Upload timed out. Check your connection and try again.'
-              : err.status === 410
-                ? 'This session has ended.'
-                : err.status === 404
-                  ? 'Session not found.'
-                  : 'Upload failed. Try again.';
+    if (!this.resumable || this.resumable.file !== this.selectedFile) {
+      this.resumable = this.resumableUploads.createSession({
+        apiBaseUrl: this.apiBaseUrl,
+        sessionId,
+        file: this.selectedFile,
+        onProgress: (pct) => {
+          this.uploadProgress = pct;
           this.cdr.markForCheck();
         },
       });
+      this.uploadProgress = 0;
+    }
+
+    this.cdr.markForCheck();
+    void this.resumable.start().then(
+      (result) => {
+        if (!result) {
+          if (this.resumable?.status === 'paused') {
+            this.uploadState = 'paused';
+            this.uploadProgress = this.resumable.progress;
+          }
+          this.cdr.markForCheck();
+          return;
+        }
+        this.resumable = null;
+        void this.finishUpload(sessionId, user.id, result.video_url || result.url);
+      },
+      (err) => {
+        console.error('Upload failed', err);
+        this.uploadState = 'error';
+        this.errorMessage = 'Upload failed. Try again.';
+        this.cdr.markForCheck();
+      }
+    );
   }
 
   private async finishUpload(
@@ -126,8 +163,6 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
     playerId: string,
     videoUrlOrFilename: string | undefined
   ): Promise<void> {
-    this.uploadSub = null;
-
     if (!videoUrlOrFilename) {
       this.uploadState = 'error';
       this.errorMessage = 'Upload succeeded but the server did not return a video URL.';
@@ -157,20 +192,8 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  cancelUpload() {
-    this.uploadSub?.unsubscribe();
-    this.uploadSub = null;
-    this.uploadState = 'idle';
-    this.uploadProgress = 0;
-    this.selectedFile = null;
-
-    if (this.fileInputRef) {
-      this.fileInputRef.nativeElement.value = '';
-    }
-    this.cdr.markForCheck();
-  }
-
   ngOnDestroy() {
-    this.uploadSub?.unsubscribe();
+    void this.resumable?.cancel();
+    this.resumable = null;
   }
 }

@@ -1,0 +1,65 @@
+@if (loading()) {
+  <p class="status-line">Loading improvement…</p>
+} @else if (error()) {
+  <section class="empty-panel hud-frame">
+    <p class="empty-title">Couldn't load improvement</p>
+    <p class="empty-desc">{{ error() }}</p>
+    <button type="button" class="cta-button" (click)="load()">Retry</button>
+  </section>
+} @else if (stats(); as s) {
+  <section class="summary-panel hud-frame">
+    <p class="headline">{{ s.headline }}</p>
+    <p class="meta">
+      {{ s.studentsWithBaseline }} with baseline · {{ s.studentsRankedUp }} ranked up
+    </p>
+  </section>
+
+  @if (s.improved.length > 0) {
+    <section class="graphs-panel hud-frame">
+      <p class="section-label">Rank-up graphs</p>
+      <app-improvement-graphs
+        [students]="s.improved"
+        [named]="true"
+        emptyHint="No students have ranked up above their baseline yet."
+      />
+    </section>
+  }
+
+  <section class="roster-panel hud-frame">
+    <p class="section-label">All students with baselines</p>
+    @if (roster().length === 0) {
+      <p class="empty-desc">No baseline rows yet — they appear after a student's first session.</p>
+    } @else {
+      <div class="roster-table" role="table" aria-label="Student rank movement">
+        <div class="roster-head" role="row">
+          <span role="columnheader">Student</span>
+          <span role="columnheader">Baseline</span>
+          <span role="columnheader">Current</span>
+          <span role="columnheader">Δ</span>
+        </div>
+        @for (row of roster(); track row.playerId || row.displayName) {
+          <div class="roster-row" role="row" [class]="movementClass(row)">
+            <span role="cell" class="name-cell">
+              @if (row.playerId) {
+                <a [routerLink]="['/workspace/students', row.playerId]">{{
+                  row.displayName || 'Student'
+                }}</a>
+              } @else {
+                {{ row.displayName || 'Student' }}
+              }
+            </span>
+            <span role="cell">{{ row.baselineRankLabel || '—' }}</span>
+            <span role="cell">
+              @if (row.statsAvailable === false) {
+                Unavailable
+              } @else {
+                {{ row.currentRankLabel || '—' }}
+              }
+            </span>
+            <span role="cell" class="delta-cell">{{ deltaLabel(row) }}</span>
+          </div>
+        }
+      </div>
+    }
+  </section>
+}

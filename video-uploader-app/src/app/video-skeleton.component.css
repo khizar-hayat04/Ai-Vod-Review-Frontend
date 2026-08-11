@@ -1,6 +1,8 @@
-.skeleton-player {
+﻿.skeleton-player {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
   padding: 1rem;
 }
 

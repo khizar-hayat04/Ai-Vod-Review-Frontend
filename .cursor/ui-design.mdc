@@ -1,0 +1,9 @@
+---
+description: Frontend design system and UI standards
+globs: *.tsx, *.jsx, *.css, *.vue
+---
+
+- **Design Tokens:** Always use defined Tailwind classes or CSS variables for colors and spacing; never hardcode hex values.
+- **States Required:** Every interactive component must handle loading, disabled, and empty states.
+- **Accessibility:** Use semantic tags (`<button>`, `<main>`, `<nav>`) and include proper `aria-` labels.
+- **Mobile First:** Build layouts for mobile viewports first, then scale up using responsive prefixes.

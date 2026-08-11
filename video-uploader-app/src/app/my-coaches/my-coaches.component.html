@@ -1,16 +1,25 @@
-<div class="workspace-shell">
-  <app-header />
+<div class="workspace-shell" [class.is-embedded]="embedded">
+  @if (!embedded) {
+    <app-header />
+  }
 
-  <section class="page-hero">
-    <p class="eyebrow">PLAYER WORKSPACE</p>
-    <div class="title-row">
-      <h1>Your Coaches</h1>
-      <a routerLink="/profile" class="profile-link">Your Profile →</a>
-    </div>
-    <p class="subtext">
-      Coaches who've reviewed you — session history and top mistakes for each pairing.
-    </p>
-  </section>
+  @if (!loading() && sessionInvite(); as sInvite) {
+    <section class="invite-banner hud-frame" role="status" aria-live="polite">
+      <p class="invite-text">
+        Coach {{ sInvite.coachDisplayName }} started a Team Review session — join now
+      </p>
+      <div class="invite-actions">
+        <button
+          type="button"
+          class="cta-button"
+          [disabled]="sessionInviteBusy()"
+          (click)="joinSessionInvite()"
+        >
+          {{ sessionInviteBusy() ? 'Joining…' : 'Join Session' }}
+        </button>
+      </div>
+    </section>
+  }
 
   @if (!loading() && !error() && resumeSession(); as resume) {
     <section class="resume-card hud-frame">
@@ -64,7 +73,7 @@
         <article class="coach-bubble hud-frame">
           <a
             class="bubble-main"
-            [routerLink]="['/my-coaches/coach', coach.coachId]"
+            [routerLink]="['/workspace/coaches', coach.coachId]"
           >
             <span class="avatar" aria-hidden="true">{{ initial(coach.displayName) }}</span>
             <div class="bubble-copy">

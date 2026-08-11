@@ -1,132 +1,92 @@
-<div class="workspace-shell">
-  <app-header />
+@if (coachId(); as cid) {
+  <div class="page-tools">
+    <a class="public-link" [routerLink]="['/c', cid]">Public card →</a>
+  </div>
+}
 
-  <section class="page-hero">
-    <p class="eyebrow">COACH WORKSPACE</p>
-    <div class="title-row">
-      <h1>Your Students</h1>
-      @if (coachId(); as cid) {
-        <a class="public-link" [routerLink]="['/c', cid]">Public card →</a>
-      }
-    </div>
-    <p class="subtext">
-      Students you've reviewed — private notes stay on your side only.
-    </p>
+@if (loading()) {
+  <p class="status-line">Loading students…</p>
+} @else if (error()) {
+  <section class="empty-panel hud-frame">
+    <p class="empty-title">Couldn't load workspace</p>
+    <p class="empty-desc">{{ error() }}</p>
+    <button type="button" class="cta-button" (click)="load()">Retry</button>
   </section>
-
-  @if (loading()) {
-    <p class="status-line">Loading students…</p>
-  } @else if (error()) {
+} @else {
+  @if (students().length === 0) {
     <section class="empty-panel hud-frame">
-      <p class="empty-title">Couldn't load workspace</p>
-      <p class="empty-desc">{{ error() }}</p>
-      <button type="button" class="cta-button" (click)="load()">Retry</button>
+      <p class="empty-title">No students yet — start your first session</p>
+      <p class="empty-desc">
+        Completed and reviewing sessions appear here as student bubbles.
+      </p>
+      <a routerLink="/host" class="cta-button">Go to Host</a>
     </section>
   } @else {
-    <section class="improvement-panel hud-frame">
-      <p class="eyebrow">STUDENT IMPROVEMENT</p>
-      @if (improvementLoading()) {
-        <p class="panel-desc">Loading rank-up stats…</p>
-      } @else if (improvementError()) {
-        <p class="panel-desc">{{ improvementError() }}</p>
-      } @else if (improvement(); as imp) {
-        <p class="improvement-headline">{{ imp.headline }}</p>
-        <p class="panel-desc improvement-caption">
-          Named view for you — the public card anonymizes these as Student A/B/C.
-        </p>
-        <app-improvement-graphs
-          [students]="imp.improved"
-          [named]="true"
-          emptyHint="No students have ranked up above their baseline yet."
-        />
-      }
-    </section>
+    <div class="student-grid">
+      @for (student of students(); track student.playerId) {
+        <article class="student-bubble hud-frame">
+          <a
+            class="bubble-main"
+            [routerLink]="['/workspace/students', student.playerId]"
+          >
+            <span class="avatar" aria-hidden="true">{{ initial(student.displayName) }}</span>
+            <div class="bubble-copy">
+              <h2 class="student-name">{{ student.displayName }}</h2>
+              <p class="meta">{{ sessionCountLabel(student.sessionCount) }}</p>
+              <p class="meta muted">{{ lastSessionLabel(student.lastSessionAt) }}</p>
+            </div>
+          </a>
 
-    <div class="workspace-layout">
-      <div class="students-column">
-        @if (students().length === 0) {
-          <section class="empty-panel hud-frame">
-            <p class="empty-title">No students yet — start your first session</p>
-            <p class="empty-desc">
-              Completed and reviewing sessions appear here as student bubbles.
-            </p>
-            <a routerLink="/host" class="cta-button">Go to Host</a>
-          </section>
-        } @else {
-          <div class="student-grid">
-            @for (student of students(); track student.playerId) {
-              <article class="student-bubble hud-frame">
-                <a
-                  class="bubble-main"
-                  [routerLink]="['/workspace/student', student.playerId]"
-                >
-                  <span class="avatar" aria-hidden="true">{{ initial(student.displayName) }}</span>
-                  <div class="bubble-copy">
-                    <h2 class="student-name">{{ student.displayName }}</h2>
-                    <p class="meta">{{ sessionCountLabel(student.sessionCount) }}</p>
-                    <p class="meta muted">{{ lastSessionLabel(student.lastSessionAt) }}</p>
-                  </div>
-                </a>
+          <button
+            type="button"
+            class="notes-toggle"
+            [class.is-open]="isNotesOpen(student.playerId)"
+            [class.has-note]="!!(noteDrafts()[student.playerId] || '').trim()"
+            (click)="toggleNotes(student.playerId, $event)"
+            [attr.aria-expanded]="isNotesOpen(student.playerId)"
+            [attr.aria-label]="'Private notes for ' + student.displayName"
+            title="Private notes"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M4 4h12a2 2 0 0 1 2 2v14l-4-2.5L10 20l-4-2.5L2 20V6a2 2 0 0 1 2-2z"/>
+              <path d="M7 9h8M7 13h5"/>
+            </svg>
+          </button>
 
+          @if (isNotesOpen(student.playerId)) {
+            <div class="notes-panel" (click)="$event.stopPropagation()">
+              <label class="notes-label" [attr.for]="'note-' + student.playerId">
+                Private notes
+              </label>
+              <textarea
+                [id]="'note-' + student.playerId"
+                class="notes-input"
+                rows="4"
+                [ngModel]="noteDrafts()[student.playerId] || ''"
+                (ngModelChange)="onNoteDraft(student.playerId, $event)"
+                (blur)="saveNote(student.playerId)"
+                placeholder="Only you can see these notes…"
+              ></textarea>
+              <div class="notes-actions">
                 <button
                   type="button"
-                  class="notes-toggle"
-                  [class.is-open]="isNotesOpen(student.playerId)"
-                  [class.has-note]="!!(noteDrafts()[student.playerId] || '').trim()"
-                  (click)="toggleNotes(student.playerId, $event)"
-                  [attr.aria-expanded]="isNotesOpen(student.playerId)"
-                  [attr.aria-label]="'Private notes for ' + student.displayName"
-                  title="Private notes"
+                  class="save-btn"
+                  [disabled]="!!noteSaving()[student.playerId]"
+                  (click)="saveNote(student.playerId, $event)"
                 >
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-                    <path d="M4 4h12a2 2 0 0 1 2 2v14l-4-2.5L10 20l-4-2.5L2 20V6a2 2 0 0 1 2-2z"/>
-                    <path d="M7 9h8M7 13h5"/>
-                  </svg>
+                  {{ noteSaving()[student.playerId] ? 'Saving…' : 'Save' }}
                 </button>
-
-                @if (isNotesOpen(student.playerId)) {
-                  <div class="notes-panel" (click)="$event.stopPropagation()">
-                    <label class="notes-label" [attr.for]="'note-' + student.playerId">
-                      Private notes
-                    </label>
-                    <textarea
-                      [id]="'note-' + student.playerId"
-                      class="notes-input"
-                      rows="4"
-                      [ngModel]="noteDrafts()[student.playerId] || ''"
-                      (ngModelChange)="onNoteDraft(student.playerId, $event)"
-                      (blur)="saveNote(student.playerId)"
-                      placeholder="Only you can see these notes…"
-                    ></textarea>
-                    <div class="notes-actions">
-                      <button
-                        type="button"
-                        class="save-btn"
-                        [disabled]="!!noteSaving()[student.playerId]"
-                        (click)="saveNote(student.playerId, $event)"
-                      >
-                        {{ noteSaving()[student.playerId] ? 'Saving…' : 'Save' }}
-                      </button>
-                      @if (noteSaved()[student.playerId]) {
-                        <span class="save-status">Saved</span>
-                      }
-                      @if (noteErrors()[student.playerId]; as err) {
-                        <span class="save-error">{{ err }}</span>
-                      }
-                    </div>
-                  </div>
+                @if (noteSaved()[student.playerId]) {
+                  <span class="save-status">Saved</span>
                 }
-              </article>
-            }
-          </div>
-        }
-      </div>
-
-      @if (coachId(); as cid) {
-        <aside class="calendar-column">
-          <app-workspace-calendar [coachId]="cid" />
-        </aside>
+                @if (noteErrors()[student.playerId]; as err) {
+                  <span class="save-error">{{ err }}</span>
+                }
+              </div>
+            </div>
+          }
+        </article>
       }
     </div>
   }
-</div>
+}

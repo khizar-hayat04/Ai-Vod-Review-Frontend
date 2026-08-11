@@ -42,21 +42,33 @@
   <div class="card-stats">
     <div class="card-stat">
       <p class="stat-label">Sessions</p>
-      <p class="stat-value">{{ profile.sessionCount }}</p>
+      <div class="stat-value-row">
+        <p class="stat-value">{{ profile.sessionCount }}</p>
+        <span class="stat-trend">total</span>
+      </div>
     </div>
     <div class="card-stat">
-      <p class="stat-label">Training time</p>
-      <p class="stat-value">{{ formatTrainingTime(profile.trainingSeconds) }}</p>
+      <p class="stat-label">Training Time</p>
+      <div class="stat-value-row">
+        <p class="stat-value">{{ formatTrainingTime(profile.trainingSeconds) }}</p>
+        <span class="stat-trend">tracked</span>
+      </div>
     </div>
     @if (profile.valorant; as val) {
       @if (val.linked && val.performance; as perf) {
         <div class="card-stat">
           <p class="stat-label">K/D</p>
-          <p class="stat-value">{{ formatRatio(perf.kd) }}</p>
+          <div class="stat-value-row">
+            <p class="stat-value">{{ formatRatio(perf.kd) }}</p>
+            <span class="stat-trend">avg</span>
+          </div>
         </div>
         <div class="card-stat">
-          <p class="stat-label">Win rate</p>
-          <p class="stat-value">{{ formatPercent(perf.win_rate) }}</p>
+          <p class="stat-label">Win Rate</p>
+          <div class="stat-value-row">
+            <p class="stat-value">{{ formatPercent(perf.win_rate) }}</p>
+            <span class="stat-trend">comp</span>
+          </div>
         </div>
       }
     }
@@ -73,6 +85,19 @@
           </span>
         }
       </div>
+    </section>
+  }
+
+  @if ((profile.teams ?? []).length > 0) {
+    <section class="card-section">
+      <p class="section-label">Team</p>
+      <ul class="team-badge-list">
+        @for (team of profile.teams; track team.teamId) {
+          <li class="team-badge-item">
+            Member of {{ team.teamName }}, coached by {{ team.coachDisplayName }}
+          </li>
+        }
+      </ul>
     </section>
   }
 

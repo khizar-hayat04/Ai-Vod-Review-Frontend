@@ -2,23 +2,24 @@
   <app-header />
 
   <section class="page-hero">
-    <p class="eyebrow">HOST VIEW</p>
-    <h1>Collaborative Video Review</h1>
-    <p class="subtext">
-      Start a live VOD review, record a solo review, or jump into a stream review
-      with no upload step.
-    </p>
+    <h1>Collaborative Video Review Modes</h1>
   </section>
 
   <section class="host-panel">
     @if (!sessionId && hostStep() === 'choose-mode') {
-      <div class="mode-grid">
+      <div class="mode-grid mode-grid--primary">
         <button
           type="button"
           class="mode-card hud-frame"
           (click)="chooseLive()"
           [disabled]="creating"
         >
+          <span class="mode-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M10 9.5v5l4.5-2.5L10 9.5Z" stroke-linejoin="round" />
+            </svg>
+          </span>
           <span class="mode-index">01</span>
           <span class="mode-title">Live Session</span>
           <span class="mode-desc">
@@ -31,6 +32,12 @@
           (click)="chooseRecord()"
           [disabled]="creating"
         >
+          <span class="mode-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+              <circle cx="12" cy="12" r="9" />
+              <circle cx="12" cy="12" r="3.25" />
+            </svg>
+          </span>
           <span class="mode-index">02</span>
           <span class="mode-title">Record Session</span>
           <span class="mode-desc">
@@ -43,10 +50,46 @@
           (click)="chooseStreamReview()"
           [disabled]="creating"
         >
+          <span class="mode-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+              <path
+                d="M5.5 9.5a8 8 0 0 1 13 0M8 12.25a4.75 4.75 0 0 1 8 0"
+                stroke-linecap="round"
+              />
+              <circle cx="12" cy="15.75" r="1.35" />
+            </svg>
+          </span>
           <span class="mode-index">03</span>
           <span class="mode-title">Stream Review</span>
           <span class="mode-desc">
             Review your player's live gameplay replay together, no upload needed.
+          </span>
+        </button>
+        <button
+          type="button"
+          class="mode-card hud-frame"
+          (click)="chooseTeamReview()"
+          [disabled]="creating"
+        >
+          <span class="mode-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+              <path
+                d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <circle cx="9" cy="7" r="4" />
+              <path
+                d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </span>
+          <span class="mode-index">04</span>
+          <span class="mode-title">Team Review</span>
+          <span class="mode-desc">
+            Review gameplay together with up to 5 players.
           </span>
         </button>
       </div>
@@ -89,33 +132,377 @@
       <p *ngIf="errorMessage" class="error-message">{{ errorMessage }}</p>
     }
 
-    @if (sessionId && waitingUpload() && isSoloRecording() && soloEntry() === 'coach-upload') {
+    @if (!sessionId && hostStep() === 'choose-team-select') {
+      <button type="button" class="back-link" (click)="backToModeChoice()" [disabled]="creating">
+        ← Back
+      </button>
+      <p class="solo-upload-title">Which team is this session for?</p>
+      <p class="solo-upload-desc">
+        Accepted members get an in-app join invite. Or run an ad-hoc session with a shareable link.
+      </p>
+      @if (coachTeamsLoading()) {
+        <p class="status-hint">Loading teams…</p>
+      } @else {
+        <div class="mode-grid">
+          @for (team of coachTeams(); track team.id) {
+            <button
+              type="button"
+              class="mode-card hud-frame"
+              (click)="selectRegisteredTeam(team.id)"
+              [disabled]="creating"
+            >
+              <span class="mode-index">{{ team.acceptedCount }}</span>
+              <span class="mode-title">{{ team.teamName }}</span>
+              <span class="mode-desc">
+                {{ team.acceptedCount }} accepted
+                @if (team.pendingCount) {
+                  · {{ team.pendingCount }} pending
+                }
+              </span>
+            </button>
+          }
+          <button
+            type="button"
+            class="mode-card hud-frame"
+            (click)="selectAdHocTeamSession()"
+            [disabled]="creating"
+          >
+            <span class="mode-index">+</span>
+            <span class="mode-title">Ad-hoc session</span>
+            <span class="mode-desc">
+              Share a link instead — for players who aren’t on a registered team.
+            </span>
+          </button>
+        </div>
+      }
+      <p *ngIf="errorMessage" class="error-message">{{ errorMessage }}</p>
+    }
+
+    @if (!sessionId && hostStep() === 'choose-team-path') {
+      <button
+        type="button"
+        class="back-link"
+        (click)="backToTeamSelect()"
+        [disabled]="creating"
+      >
+        ← Back
+      </button>
+      @if (selectedTeamName(); as teamName) {
+        <p class="status-hint">Team: {{ teamName }}</p>
+      } @else {
+        <p class="status-hint">Ad-hoc session — you’ll share a watch link</p>
+      }
+      <div class="mode-grid">
+        <button
+          type="button"
+          class="mode-card hud-frame"
+          (click)="chooseTeamUploadFromPc()"
+          [disabled]="creating"
+        >
+          <span class="mode-index">A</span>
+          <span class="mode-title">Upload from PC</span>
+          <span class="mode-desc">
+            Upload a VOD, then review together with Draw and Notes
+            @if (selectedTeamId()) {
+              — accepted teammates are invited in-app.
+            } @else {
+              — share one link with up to 5 players.
+            }
+          </span>
+        </button>
+        <button
+          type="button"
+          class="mode-card hud-frame"
+          (click)="chooseTeamStreamGameplay()"
+          [disabled]="creating"
+        >
+          <span class="mode-index">B</span>
+          <span class="mode-title">Stream the Gameplay</span>
+          <span class="mode-desc">
+            Share your screen live with up to 5 players — no upload or recording.
+          </span>
+        </button>
+      </div>
+      <p *ngIf="creating" class="status-hint">Creating session…</p>
+      <p *ngIf="errorMessage" class="error-message">{{ errorMessage }}</p>
+    }
+
+    @if (
+      sessionId &&
+      waitingUpload() &&
+      ((isSoloRecording() && soloEntry() === 'coach-upload') ||
+        (isTeamReview() && teamEntry() === 'pc-upload' && !teamReadyToProceed()))
+    ) {
       <div class="solo-upload-block">
         <p class="solo-upload-title">Upload a video from your PC</p>
         <p class="solo-upload-desc">
-          This solo session has no player yet. After upload you’ll enter the review workspace.
+          @if (isTeamReview() && selectedTeamId()) {
+            After upload, accepted teammates get an in-app join invite. Then proceed into the review.
+          } @else if (isTeamReview()) {
+            After upload you’ll get a shareable link for up to 5 players, then proceed into the review.
+          } @else {
+            This solo session has no player yet. After upload you’ll enter the review workspace.
+          }
         </p>
-        <input
-          type="file"
-          accept="video/*"
-          (change)="onSoloFileSelected($event)"
-          [disabled]="uploadingSolo()"
-        />
-        @if (selectedSoloFile) {
-          <p class="file-name">{{ selectedSoloFile.name }}</p>
+        <div class="file-pick">
+          <input
+            #soloFileInput
+            class="file-pick-native"
+            type="file"
+            accept="video/*"
+            (change)="onSoloFileSelected($event)"
+            [disabled]="uploadingSolo()"
+            tabindex="-1"
+            aria-hidden="true"
+          />
+          <div class="file-pick-actions">
+            <button
+              type="button"
+              class="file-pick-btn"
+              (click)="openSoloFilePicker()"
+              [disabled]="uploadingSolo()"
+            >
+              Choose Gameplay File
+            </button>
+            @if (uploadingSolo()) {
+              <button
+                type="button"
+                class="file-pick-stop"
+                (click)="stopSoloUpload()"
+              >
+                Stop
+              </button>
+              <button
+                type="button"
+                class="file-pick-cancel"
+                (click)="cancelSoloFileSelection()"
+              >
+                Cancel
+              </button>
+            } @else {
+              <button
+                type="button"
+                class="cta-button"
+                (click)="uploadSoloFromPc()"
+                [disabled]="!selectedSoloFile"
+              >
+                {{
+                  soloUploadPaused()
+                    ? 'Resume upload'
+                    : isTeamReview()
+                      ? 'Upload video'
+                      : 'Upload & start'
+                }}
+              </button>
+              @if (selectedSoloFile) {
+                <button
+                  type="button"
+                  class="file-pick-cancel"
+                  (click)="cancelSoloFileSelection()"
+                >
+                  Cancel
+                </button>
+              }
+            }
+          </div>
+          @if (uploadingSolo() || soloUploadPaused()) {
+            <div class="file-pick-progress" aria-live="polite">
+              <p class="file-pick-progress-label">
+                {{
+                  soloUploadPaused()
+                    ? 'Paused — ' + soloUploadProgress() + '% · Resume to continue'
+                    : 'Uploading — ' + soloUploadProgress() + '%'
+                }}
+              </p>
+              <div class="file-pick-progress-track">
+                <div
+                  class="file-pick-progress-fill"
+                  [style.width.%]="soloUploadProgress()"
+                ></div>
+              </div>
+            </div>
+          }
+          <p
+            class="file-pick-name"
+            [attr.title]="selectedSoloFile ? selectedSoloFile.name : null"
+          >
+            {{ selectedSoloFile ? 'Selected: ' + selectedSoloFile.name : 'No file selected' }}
+          </p>
+        </div>
+        @if (!isTeamReview()) {
+          <div class="share-block solo-share-alt">
+            <label>Or share this upload link with a player instead</label>
+            <div class="share-row">
+              <input type="text" [value]="shareLink" readonly />
+              <button
+                type="button"
+                class="copy-btn"
+                (click)="copyLink(shareLink)"
+                [attr.aria-label]="copiedLink() === shareLink ? 'Copied' : 'Copy link'"
+                [title]="copiedLink() === shareLink ? 'Copied' : 'Copy link'"
+              >
+                @if (copiedLink() === shareLink) {
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M20 6 9 17l-5-5" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                } @else {
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <rect x="9" y="9" width="13" height="13" rx="1" />
+                    <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" stroke-linecap="round" />
+                  </svg>
+                }
+              </button>
+            </div>
+          </div>
         }
+        <p *ngIf="errorMessage" class="error-message">{{ errorMessage }}</p>
+      </div>
+    }
+
+    @if (sessionId && isTeamReview() && teamReadyToProceed()) {
+      <div class="solo-upload-block">
+        @if (isRegisteredTeamSession()) {
+          <p class="solo-upload-title">Video ready — team invited</p>
+          <p class="solo-upload-desc">
+            @if (teamInvitesSent(); as sent) {
+              In-app join invites sent to {{ sent }} accepted
+              {{ sent === 1 ? 'member' : 'members' }}. Proceed when you’re ready.
+            } @else {
+              Sending join invites to accepted teammates…
+            }
+          </p>
+        } @else {
+          <p class="solo-upload-title">Video ready — invite your team</p>
+          <p class="solo-upload-desc">
+            Share this link with up to 5 players, then proceed when you’re ready to start the review.
+          </p>
+          <div class="share-block">
+            <label>Team watch link</label>
+            <div class="share-row">
+              <input type="text" [value]="teamWatchLink()" readonly />
+              <button
+                type="button"
+                class="copy-btn"
+                (click)="copyLink(teamWatchLink())"
+                [attr.aria-label]="copiedLink() === teamWatchLink() ? 'Copied' : 'Copy link'"
+                [title]="copiedLink() === teamWatchLink() ? 'Copied' : 'Copy link'"
+              >
+                @if (copiedLink() === teamWatchLink()) {
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M20 6 9 17l-5-5" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                } @else {
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <rect x="9" y="9" width="13" height="13" rx="1" />
+                    <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" stroke-linecap="round" />
+                  </svg>
+                }
+              </button>
+            </div>
+          </div>
+        }
+        <button type="button" class="cta-button" (click)="proceedToTeamHostLive()">
+          Proceed
+        </button>
+        <p *ngIf="errorMessage" class="error-message">{{ errorMessage }}</p>
+      </div>
+    }
+
+    @if (streamLobbyActive()) {
+      <button
+        type="button"
+        class="back-link"
+        (click)="backFromWaitingLobby()"
+        [disabled]="creating || deciding"
+      >
+        ← Back
+      </button>
+      <div class="solo-upload-block stream-lobby">
+        @if (isTeamReview()) {
+          <p class="solo-upload-title">Team Review — invite your players</p>
+          <p class="solo-upload-desc">
+            @if (teamInvitesSent(); as sent) {
+              In-app join invites sent to {{ sent }} accepted
+              {{ sent === 1 ? 'member' : 'members' }}. Share the link too if needed, then proceed when
+              players have joined.
+            } @else {
+              Share this link with your team (up to 5 players). When they’ve joined, proceed to the
+              review room.
+            }
+          </p>
+        } @else {
+          <p class="solo-upload-title">Stream Review — invite your student</p>
+          <p class="solo-upload-desc">
+            Share this link with your student. When they’ve joined, proceed to the review room.
+          </p>
+        }
+
+        <div class="share-block">
+          <label>{{ isTeamReview() ? 'Watch link' : 'Coach link' }}</label>
+          <div class="share-row">
+            <input type="text" [value]="shareLink" readonly />
+            <button
+              type="button"
+              class="copy-btn"
+              (click)="copyLink(shareLink)"
+              [attr.aria-label]="copiedLink() === shareLink ? 'Copied' : 'Copy link'"
+              [title]="copiedLink() === shareLink ? 'Copied' : 'Copy link'"
+            >
+              @if (copiedLink() === shareLink) {
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M20 6 9 17l-5-5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              } @else {
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="1" />
+                  <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" stroke-linecap="round" />
+                </svg>
+              }
+            </button>
+          </div>
+        </div>
+
         <button
           type="button"
           class="cta-button"
-          (click)="uploadSoloFromPc()"
-          [disabled]="!selectedSoloFile || uploadingSolo()"
+          [disabled]="deciding"
+          (click)="proceedToStreamHostLive()"
         >
-          {{ uploadingSolo() ? 'Uploading… ' + soloUploadProgress() + '%' : 'Upload & start' }}
+          {{ deciding ? 'Opening…' : 'Proceed' }}
         </button>
-        <div class="share-block solo-share-alt">
-          <label>Or share this upload link with a player instead</label>
-          <input type="text" [value]="shareLink" readonly />
+
+        <div class="waiting-block stream-presence">
+          @if (presentPlayers().length > 0) {
+            <app-session-presence-roster
+              [participants]="presentPlayers()"
+              [ariaLabel]="isTeamReview() ? 'Joined players' : 'Joined students'"
+            />
+          }
+          <div class="status-row">
+            <span
+              class="status-dot"
+              [class.is-online]="playerOnline()"
+              [class.is-inactive]="!playerOnline()"
+              aria-hidden="true"
+            ></span>
+            <span class="status-label">
+              @if (isTeamReview()) {
+                {{
+                  playerOnline()
+                    ? 'Players have joined the session. You may proceed'
+                    : 'Waiting for players to join…'
+                }}
+              } @else {
+                {{
+                  playerOnline()
+                    ? 'Student has joined the session. You may proceed'
+                    : 'Waiting for the student to join...'
+                }}
+              }
+            </span>
+          </div>
         </div>
+
         <p *ngIf="errorMessage" class="error-message">{{ errorMessage }}</p>
       </div>
     }
@@ -123,11 +510,43 @@
     @if (
       sessionId &&
       waitingUpload() &&
+      !isTeamReview() &&
+      !isStreamReview() &&
       (!isSoloRecording() || soloEntry() === 'share' || soloEntry() === null)
     ) {
+      @if (!isSoloRecording()) {
+        <button
+          type="button"
+          class="back-link"
+          (click)="backFromWaitingLobby()"
+          [disabled]="creating || deciding"
+        >
+          ← Back
+        </button>
+      }
       <div class="share-block">
         <label>{{ isSoloRecording() ? 'Share this upload link' : 'Share this link' }}</label>
-        <input type="text" [value]="shareLink" readonly />
+        <div class="share-row">
+          <input type="text" [value]="shareLink" readonly />
+          <button
+            type="button"
+            class="copy-btn"
+            (click)="copyLink(shareLink)"
+            [attr.aria-label]="copiedLink() === shareLink ? 'Copied' : 'Copy link'"
+            [title]="copiedLink() === shareLink ? 'Copied' : 'Copy link'"
+          >
+            @if (copiedLink() === shareLink) {
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M20 6 9 17l-5-5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            } @else {
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="1" />
+                <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" stroke-linecap="round" />
+              </svg>
+            }
+          </button>
+        </div>
       </div>
 
       <div class="waiting-block">
@@ -137,7 +556,6 @@
             {{ isSoloRecording() ? 'Waiting for player upload' : 'Waiting for upload' }}
           </span>
         </div>
-        <app-video-skeleton></app-video-skeleton>
       </div>
 
       <p *ngIf="errorMessage" class="error-message">{{ errorMessage }}</p>
@@ -180,17 +598,6 @@
             </dd>
           </div>
         </dl>
-
-        @if (session()?.video_url; as videoUrl) {
-          <video
-            class="incoming-preview"
-            [src]="videoUrl"
-            muted
-            playsinline
-            preload="metadata"
-            (loadedmetadata)="onPreviewMetadata($event)"
-          ></video>
-        }
 
         <div class="quick-message-block">
           <p class="quick-label">Quick message to player</p>

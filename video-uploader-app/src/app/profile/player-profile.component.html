@@ -1,13 +1,7 @@
-<div class="workspace-shell">
-  <app-header />
-
-  <section class="page-hero">
-    <p class="eyebrow">PLAYER PROFILE</p>
-    <h1>Your Card</h1>
-    <p class="subtext">
-      Aggregated training stats, top endorsed skills, and the testimonials you choose to feature.
-    </p>
-  </section>
+<div class="workspace-shell" [class.is-embedded]="embedded">
+  @if (!embedded) {
+    <app-header />
+  }
 
   @if (loading()) {
     <p class="status-line">Loading profile…</p>
@@ -47,8 +41,10 @@
       />
 
       <section class="manage-panel hud-frame">
-        <p class="eyebrow">MANAGE</p>
-        <h3 class="panel-title">Testimonials</h3>
+        <div class="panel-heading">
+          <p class="panel-eyebrow">Manage</p>
+          <h3 class="panel-title">Testimonials</h3>
+        </div>
         <p class="panel-desc">
           Toggle which coach write-ups appear on your card (up to 3 shown, newest first).
         </p>
@@ -81,7 +77,7 @@
           </ul>
         }
 
-        <a routerLink="/my-coaches" class="back-link">← Back to Workspace</a>
+        <a routerLink="/workspace/coaches" class="back-link">← Back to Workspace</a>
       </section>
     </div>
   }

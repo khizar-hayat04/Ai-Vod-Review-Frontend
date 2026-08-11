@@ -3,25 +3,41 @@ import {
   OnInit,
   OnDestroy,
   ChangeDetectorRef,
+  ElementRef,
+  ViewChild,
   inject,
   computed,
   signal,
 } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
-import { HttpClient, HttpEvent, HttpEventType } from '@angular/common/http';
+import { HttpClient } from '@angular/common/http';
 import { CommonModule } from '@angular/common';
-import { firstValueFrom, Subscription, throwError } from 'rxjs';
-import { catchError, timeout } from 'rxjs/operators';
+import { firstValueFrom } from 'rxjs';
 import { RealtimeChannel } from '@supabase/supabase-js';
-import { VideoSkeletonComponent } from './video-skeleton.component';
 import { AuthService } from './auth/auth.service';
 import { SessionsService } from './sessions/sessions.service';
-import { SessionSyncService } from './sessions/session-sync.service';
+import {
+  PresentParticipant,
+  SessionSyncService,
+} from './sessions/session-sync.service';
 import { ReviewSession, SessionStatus, SessionType } from './sessions/session.model';
+import { CoachTeamView } from './teams/team.model';
+import { TeamsService } from './teams/teams.service';
 import { API_BASE_URL } from './api.config';
 import { AppHeaderComponent } from './shared/app-header/app-header.component';
+import { SessionPresenceRosterComponent } from './session/session-presence-roster.component';
+import { errorMessage } from './supabase/supabase-error';
+import {
+  ResumableUploadService,
+  ResumableUploadSession,
+} from './shared/resumable-upload.service';
 
-type HostStep = 'choose-mode' | 'choose-record-path' | 'session';
+type HostStep =
+  | 'choose-mode'
+  | 'choose-record-path'
+  | 'choose-team-select'
+  | 'choose-team-path'
+  | 'session';
 
 const QUICK_MESSAGES = [
   { id: '1min', label: '1 min', text: 'Coach will be there in 1 minute' },
@@ -32,14 +48,21 @@ const QUICK_MESSAGES = [
 @Component({
   selector: 'app-host',
   standalone: true,
-  imports: [CommonModule, VideoSkeletonComponent, AppHeaderComponent],
+  imports: [
+    CommonModule,
+    AppHeaderComponent,
+    SessionPresenceRosterComponent,
+  ],
   templateUrl: './host.component.html',
   styleUrl: './host.component.css',
 })
 export class HostComponent implements OnInit, OnDestroy {
+  @ViewChild('soloFileInput') soloFileInput?: ElementRef<HTMLInputElement>;
+
   private readonly auth = inject(AuthService);
   private readonly sessions = inject(SessionsService);
   private readonly sessionSync = inject(SessionSyncService);
+  private readonly teams = inject(TeamsService);
   private readonly router = inject(Router);
 
   sessionId: string | null = null;
@@ -53,7 +76,18 @@ export class HostComponent implements OnInit, OnDestroy {
   readonly hostStep = signal<HostStep>('choose-mode');
   /** Solo: share link vs coach PC upload. */
   readonly soloEntry = signal<'share' | 'coach-upload' | null>(null);
+  /** Team: PC upload vs stream. */
+  readonly teamEntry = signal<'pc-upload' | 'stream' | null>(null);
+  /** Selected registered team, or null for ad-hoc link-based Team Review. */
+  readonly selectedTeamId = signal<string | null>(null);
+  readonly coachTeams = signal<CoachTeamView[]>([]);
+  readonly coachTeamsLoading = signal(false);
+  /** How many accepted members were notified (registered-team sessions). */
+  readonly teamInvitesSent = signal<number | null>(null);
+  /** Team Path A: upload done — show watch link / invites + Proceed. */
+  readonly teamReadyToProceed = signal(false);
   readonly uploadingSolo = signal(false);
+  readonly soloUploadPaused = signal(false);
   readonly soloUploadProgress = signal(0);
   selectedSoloFile: File | null = null;
 
@@ -67,10 +101,33 @@ export class HostComponent implements OnInit, OnDestroy {
     () => !!this.sessionId && this.status() === 'uploading' && !this.awaitingAccept()
   );
   readonly isSoloRecording = computed(() => this.sessionType() === 'solo_recording');
+  readonly isTeamReview = computed(() => this.sessionType() === 'team_review');
+  readonly isStreamReview = computed(() => this.sessionType() === 'stream_review');
+  /**
+   * Stream Review intermediate page (link + presence + Proceed).
+   * Explicit flag — do not rely only on session_type/status from the row,
+   * which can leave an empty host panel if those fields are missing/unexpected.
+   */
+  readonly streamLobbyActive = signal(false);
+  readonly isRegisteredTeamSession = computed(
+    () => this.isTeamReview() && !!this.session()?.team_id
+  );
+  readonly selectedTeamName = computed(() => {
+    const id = this.selectedTeamId();
+    if (!id) return null;
+    return this.coachTeams().find((t) => t.id === id)?.teamName ?? null;
+  });
+
+  readonly teamWatchLink = computed(() => {
+    if (!this.sessionId || typeof window === 'undefined') return '';
+    return `${window.location.origin}/session/${this.sessionId}/watch`;
+  });
 
   readonly playerName = signal<string>('Player');
   readonly videoDurationSec = signal<number | null>(null);
   readonly playerOnline = signal(false);
+  /** Stream lobby: joined students (avatar chips when they open the watch link). */
+  readonly presentPlayers = signal<PresentParticipant[]>([]);
   readonly showCancelForm = signal(false);
   readonly cancelReason = signal('');
   readonly lastQuickMessage = signal<string | null>(null);
@@ -91,17 +148,24 @@ export class HostComponent implements OnInit, OnDestroy {
   });
 
   readonly videoDurationLabel = computed(() => {
-    const sec = this.videoDurationSec();
+    const fromSession = this.session()?.duration_seconds;
+    const sec =
+      fromSession != null && Number.isFinite(fromSession) && fromSession > 0
+        ? fromSession
+        : this.videoDurationSec();
     if (sec == null || !Number.isFinite(sec) || sec <= 0) return '—';
     return this.formatDuration(sec);
   });
 
   readonly quickMessages = QUICK_MESSAGES;
+  readonly copiedLink = signal<string | null>(null);
+  private copiedResetTimer: ReturnType<typeof setTimeout> | null = null;
 
   private channel: RealtimeChannel | null = null;
   private waitingTickTimer: ReturnType<typeof setInterval> | null = null;
   private lobbyJoinedFor: string | null = null;
-  private soloUploadSub: Subscription | null = null;
+  private soloResumable: ResumableUploadSession | null = null;
+  private readonly resumableUploads = inject(ResumableUploadService);
   // TEMP: see api.config.ts — switch back to Render before deploying.
   private readonly apiBaseUrl = API_BASE_URL;
 
@@ -123,10 +187,29 @@ export class HostComponent implements OnInit, OnDestroy {
 
   ngOnDestroy() {
     this.stopWaitingTick();
-    this.soloUploadSub?.unsubscribe();
+    if (this.copiedResetTimer) clearTimeout(this.copiedResetTimer);
+    void this.soloResumable?.cancel();
+    this.soloResumable = null;
     void this.sessions.unsubscribe(this.channel);
     this.channel = null;
     void this.sessionSync.leave();
+  }
+
+  async copyLink(link: string): Promise<void> {
+    const value = (link || '').trim();
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      this.copiedLink.set(value);
+      if (this.copiedResetTimer) clearTimeout(this.copiedResetTimer);
+      this.copiedResetTimer = setTimeout(() => {
+        this.copiedLink.set(null);
+        this.cdr.markForCheck();
+      }, 1600);
+      this.cdr.markForCheck();
+    } catch (err) {
+      console.warn('[host] copy link failed', err);
+    }
   }
 
   chooseLive(): void {
@@ -142,15 +225,127 @@ export class HostComponent implements OnInit, OnDestroy {
 
   /** Direct-join live room — no upload or accept step. */
   chooseStreamReview(): void {
-    void this.createStreamReviewSession();
+    void this.createDirectJoinSession('stream_review');
+  }
+
+  /** Multi-player — pick registered team (if any) or path. */
+  chooseTeamReview(): void {
+    this.errorMessage = '';
+    this.declinedNotice = false;
+    this.teamEntry.set(null);
+    this.teamReadyToProceed.set(false);
+    this.selectedTeamId.set(null);
+    this.teamInvitesSent.set(null);
+    void this.openTeamReviewEntry();
+  }
+
+  private async openTeamReviewEntry(): Promise<void> {
+    const coachId = this.auth.user()?.id;
+    if (!coachId) {
+      this.errorMessage = 'You must be logged in to create a session.';
+      this.cdr.markForCheck();
+      return;
+    }
+    this.coachTeamsLoading.set(true);
+    this.cdr.markForCheck();
+    try {
+      const list = await this.teams.listCoachTeams(coachId);
+      this.coachTeams.set(list);
+      this.hostStep.set(list.length > 0 ? 'choose-team-select' : 'choose-team-path');
+    } catch (err) {
+      console.warn('[host] load coach teams failed', err);
+      // Fall back to ad-hoc path if teams can't load.
+      this.coachTeams.set([]);
+      this.hostStep.set('choose-team-path');
+    } finally {
+      this.coachTeamsLoading.set(false);
+      this.cdr.markForCheck();
+    }
+  }
+
+  selectRegisteredTeam(teamId: string): void {
+    this.selectedTeamId.set(teamId);
+    this.teamEntry.set(null);
+    this.hostStep.set('choose-team-path');
+    this.cdr.markForCheck();
+  }
+
+  selectAdHocTeamSession(): void {
+    this.selectedTeamId.set(null);
+    this.teamEntry.set(null);
+    this.hostStep.set('choose-team-path');
+    this.cdr.markForCheck();
+  }
+
+  chooseTeamUploadFromPc(): void {
+    this.teamEntry.set('pc-upload');
+    void this.createTeamUploadSession();
+  }
+
+  chooseTeamStreamGameplay(): void {
+    this.teamEntry.set('stream');
+    void this.createDirectJoinSession('team_review');
   }
 
   backToModeChoice(): void {
     if (this.creating || this.uploadingSolo()) return;
     this.hostStep.set('choose-mode');
-    this.selectedSoloFile = null;
+    void this.cancelSoloFileSelection();
+    this.soloEntry.set(null);
+    this.teamEntry.set(null);
+    this.selectedTeamId.set(null);
+    this.teamReadyToProceed.set(false);
+    this.teamInvitesSent.set(null);
     this.errorMessage = '';
     this.cdr.markForCheck();
+  }
+
+  /** Leave Live / Stream waiting lobby and return to the mode chooser. */
+  async backFromWaitingLobby(): Promise<void> {
+    if (this.creating || this.deciding || this.uploadingSolo()) return;
+    const id = this.sessionId;
+    this.deciding = true;
+    this.errorMessage = '';
+    this.cdr.markForCheck();
+    try {
+      await this.teardownLobby();
+      if (id) {
+        try {
+          await this.sessions.deleteSession(id);
+        } catch (err) {
+          console.warn('[host] failed to remove abandoned session on back', err);
+          try {
+            await this.sessions.declineSession(id, 'Host returned to session options');
+          } catch (declineErr) {
+            console.warn('[host] failed to decline abandoned session on back', declineErr);
+          }
+        }
+      }
+    } finally {
+      this.deciding = false;
+      this.resetToCreateState(false);
+      this.selectedTeamId.set(null);
+      this.teamEntry.set(null);
+      this.teamReadyToProceed.set(false);
+      this.teamInvitesSent.set(null);
+    }
+  }
+
+  backToTeamSelect(): void {
+    if (this.creating) return;
+    if (this.coachTeams().length > 0) {
+      this.hostStep.set('choose-team-select');
+    } else {
+      this.backToModeChoice();
+    }
+    this.teamEntry.set(null);
+    this.errorMessage = '';
+    this.cdr.markForCheck();
+  }
+
+  proceedToTeamHostLive(): void {
+    if (!this.sessionId) return;
+    void this.router.navigate(['/session', this.sessionId, 'host-live']);
   }
 
   chooseShareUploadLink(): void {
@@ -165,65 +360,101 @@ export class HostComponent implements OnInit, OnDestroy {
 
   onSoloFileSelected(event: Event): void {
     const input = event.target as HTMLInputElement;
-    this.selectedSoloFile = input.files?.[0] ?? null;
+    const next = input.files?.[0] ?? null;
+    if (next !== this.selectedSoloFile) {
+      void this.soloResumable?.cancel();
+      this.soloResumable = null;
+      this.soloUploadPaused.set(false);
+      this.soloUploadProgress.set(0);
+    }
+    this.selectedSoloFile = next;
     this.errorMessage = '';
     this.cdr.markForCheck();
   }
 
-  uploadSoloFromPc(): void {
-    if (!this.selectedSoloFile || !this.sessionId || this.uploadingSolo()) return;
+  openSoloFilePicker(): void {
+    if (this.uploadingSolo()) return;
+    this.soloFileInput?.nativeElement.click();
+  }
 
-    this.uploadingSolo.set(true);
-    this.soloUploadProgress.set(0);
+  /** Pause upload; progress stays at last completed chunk so Resume continues from there. */
+  stopSoloUpload(): void {
+    if (!this.uploadingSolo() || this.soloUploadPaused()) return;
+    this.soloResumable?.stop();
+    this.uploadingSolo.set(false);
+    this.soloUploadPaused.set(true);
+    this.soloUploadProgress.set(this.soloResumable?.progress ?? this.soloUploadProgress());
     this.errorMessage = '';
     this.cdr.markForCheck();
+  }
+
+  /** Clear selection and discard any partial server-side upload. */
+  async cancelSoloFileSelection(): Promise<void> {
+    await this.soloResumable?.cancel();
+    this.soloResumable = null;
+    this.uploadingSolo.set(false);
+    this.soloUploadPaused.set(false);
+    this.soloUploadProgress.set(0);
+    this.selectedSoloFile = null;
+    this.errorMessage = '';
+    const input = this.soloFileInput?.nativeElement;
+    if (input) input.value = '';
+    this.cdr.markForCheck();
+  }
+
+  uploadSoloFromPc(): void {
+    if (!this.selectedSoloFile || !this.sessionId) return;
+    if (this.uploadingSolo()) return;
 
     const sessionId = this.sessionId;
-    const formData = new FormData();
-    formData.append('file', this.selectedSoloFile);
+    this.errorMessage = '';
+    this.uploadingSolo.set(true);
+    this.soloUploadPaused.set(false);
 
-    this.soloUploadSub = this.http
-      .post<{ filename?: string; url?: string; video_url?: string }>(
-        `${this.apiBaseUrl}/sessions/${sessionId}/upload`,
-        formData,
-        { reportProgress: true, observe: 'events' }
-      )
-      .pipe(
-        timeout(120000),
-        catchError((err) => {
-          console.error('Solo upload failed', err);
-          return throwError(() => err);
-        })
-      )
-      .subscribe({
-        next: (event: HttpEvent<{ filename?: string; url?: string; video_url?: string }>) => {
-          if (event.type === HttpEventType.UploadProgress && event.total) {
-            this.soloUploadProgress.set(Math.round((event.loaded / event.total) * 100));
-            this.cdr.markForCheck();
-          } else if (event.type === HttpEventType.Response) {
-            void this.finishSoloCoachUpload(
-              sessionId,
-              event.body?.video_url || event.body?.url || event.body?.filename
-            );
-          }
-        },
-        error: (err) => {
-          this.soloUploadSub = null;
-          this.uploadingSolo.set(false);
-          this.errorMessage =
-            err.name === 'TimeoutError'
-              ? 'Upload timed out. Check your connection and try again.'
-              : 'Upload failed. Try again.';
+    if (!this.soloResumable || this.soloResumable.file !== this.selectedSoloFile) {
+      this.soloResumable = this.resumableUploads.createSession({
+        apiBaseUrl: this.apiBaseUrl,
+        sessionId,
+        file: this.selectedSoloFile,
+        onProgress: (pct) => {
+          this.soloUploadProgress.set(pct);
           this.cdr.markForCheck();
         },
       });
+      this.soloUploadProgress.set(0);
+    }
+
+    this.cdr.markForCheck();
+    void this.soloResumable.start().then(
+      (result) => {
+        if (!result) {
+          // Paused or cancelled.
+          if (this.soloResumable?.status === 'paused') {
+            this.uploadingSolo.set(false);
+            this.soloUploadPaused.set(true);
+            this.soloUploadProgress.set(this.soloResumable.progress);
+          }
+          this.cdr.markForCheck();
+          return;
+        }
+        this.soloResumable = null;
+        this.soloUploadPaused.set(false);
+        void this.finishSoloCoachUpload(sessionId, result.video_url || result.url);
+      },
+      (err) => {
+        console.error('Solo upload failed', err);
+        this.uploadingSolo.set(false);
+        this.soloUploadPaused.set(false);
+        this.errorMessage = 'Upload failed. Try again.';
+        this.cdr.markForCheck();
+      }
+    );
   }
 
   private async finishSoloCoachUpload(
     sessionId: string,
     videoUrlOrFilename: string | undefined
   ): Promise<void> {
-    this.soloUploadSub = null;
     if (!videoUrlOrFilename) {
       this.uploadingSolo.set(false);
       this.errorMessage = 'Upload succeeded but the server did not return a video URL.';
@@ -241,13 +472,80 @@ export class HostComponent implements OnInit, OnDestroy {
         durationSeconds: this.videoDurationSec(),
       });
       this.session.set(updated);
+      this.uploadingSolo.set(false);
+      this.soloUploadPaused.set(false);
       await this.teardownLobby();
+
+      // Team Path A: stay on Host with share link / invites + Proceed.
+      if (updated.session_type === 'team_review') {
+        this.shareLink = `${window.location.origin}/session/${sessionId}/watch`;
+        this.teamReadyToProceed.set(true);
+        this.hostStep.set('session');
+        if (updated.team_id) {
+          void this.dispatchTeamReviewInvites(sessionId);
+        } else {
+          this.teamInvitesSent.set(null);
+        }
+        this.cdr.markForCheck();
+        return;
+      }
+
       await this.router.navigate(['/session', sessionId, 'host-live']);
     } catch (err) {
-      console.error('Failed to finalize solo coach upload', err);
+      console.error('Failed to finalize coach upload', err);
       this.uploadingSolo.set(false);
+      this.soloUploadPaused.set(false);
       this.errorMessage =
         'File uploaded, but updating the session failed. Try again or refresh.';
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Team Path A: create uploading session, then show PC upload UI. */
+  private async createTeamUploadSession(): Promise<void> {
+    const user = this.auth.user();
+    if (!user) {
+      this.errorMessage = 'You must be logged in to create a session.';
+      return;
+    }
+
+    this.creating = true;
+    this.declinedNotice = false;
+    this.errorMessage = '';
+    this.teamReadyToProceed.set(false);
+    this.cdr.markForCheck();
+
+    try {
+      let created: ReviewSession;
+      try {
+        created = await this.sessions.createSession(user.id, 'team_review', {
+          status: 'uploading',
+          teamId: this.selectedTeamId(),
+        });
+      } catch (err) {
+        console.error('Failed to create team upload session (database)', err);
+        this.errorMessage = this.sessionCreateError(err, 'database');
+        this.teamEntry.set(null);
+        return;
+      }
+
+      try {
+        await this.registerSessionOnBackend(created.id);
+      } catch (err) {
+        console.error('Failed to create team upload session (backend)', err);
+        this.errorMessage = this.sessionCreateError(err, 'backend');
+        this.teamEntry.set(null);
+        return;
+      }
+
+      this.sessionId = created.id;
+      // Watch link / invites shown only after upload → status live (teamReadyToProceed).
+      this.shareLink = '';
+      this.teamInvitesSent.set(null);
+      this.session.set(created);
+      this.hostStep.set('session');
+    } finally {
+      this.creating = false;
       this.cdr.markForCheck();
     }
   }
@@ -265,24 +563,31 @@ export class HostComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
 
     try {
-      const created = await this.sessions.createSession(user.id, sessionType);
+      let created: ReviewSession;
+      try {
+        created = await this.sessions.createSession(user.id, sessionType);
+      } catch (err) {
+        console.error('Failed to create session (database)', err);
+        this.errorMessage = this.sessionCreateError(err, 'database');
+        this.soloEntry.set(null);
+        return;
+      }
 
-      // Align Flask upload directory with the Supabase session id.
-      await firstValueFrom(
-        this.http.post<{ session_id: string }>(`${this.apiBaseUrl}/sessions`, {
-          session_id: created.id,
-        })
-      );
+      try {
+        // Align Flask upload directory with the Supabase session id.
+        await this.registerSessionOnBackend(created.id);
+      } catch (err) {
+        console.error('Failed to create session (backend)', err);
+        this.errorMessage = this.sessionCreateError(err, 'backend');
+        this.soloEntry.set(null);
+        return;
+      }
 
       this.sessionId = created.id;
       this.shareLink = `${window.location.origin}/upload/${this.sessionId}`;
       this.session.set(created);
       this.hostStep.set('session');
       this.startRealtime(created.id);
-    } catch (err) {
-      console.error('Failed to create session', err);
-      this.errorMessage = 'Could not create a session. Check the backend connection and try again.';
-      this.soloEntry.set(null);
     } finally {
       this.creating = false;
       this.cdr.markForCheck();
@@ -290,9 +595,12 @@ export class HostComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * stream_review: create as live, share the watch link, go straight to host-live.
+   * stream_review / team_review (stream): stay on host with link + presence,
+   * then Proceed → host-live (same lobby UX).
    */
-  private async createStreamReviewSession(): Promise<void> {
+  private async createDirectJoinSession(
+    sessionType: Extract<SessionType, 'stream_review' | 'team_review'>
+  ): Promise<void> {
     const user = this.auth.user();
     if (!user) {
       this.errorMessage = 'You must be logged in to create a session.';
@@ -305,32 +613,106 @@ export class HostComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
 
     try {
-      const created = await this.sessions.createSession(user.id, 'stream_review');
+      let created: ReviewSession;
+      try {
+        created = await this.sessions.createSession(user.id, sessionType, {
+          teamId: sessionType === 'team_review' ? this.selectedTeamId() : null,
+        });
+      } catch (err) {
+        console.error(`Failed to create ${sessionType} session (database)`, err);
+        this.errorMessage = this.sessionCreateError(err, 'database');
+        return;
+      }
 
-      // Align Flask session id (voice room / future media use the same id).
-      await firstValueFrom(
-        this.http.post<{ session_id: string }>(`${this.apiBaseUrl}/sessions`, {
-          session_id: created.id,
-        })
-      );
+      try {
+        // Align Flask session id (voice room / future media use the same id).
+        await this.registerSessionOnBackend(created.id);
+      } catch (err) {
+        console.error(`Failed to create ${sessionType} session (backend)`, err);
+        this.errorMessage = this.sessionCreateError(err, 'backend');
+        return;
+      }
 
       this.sessionId = created.id;
       this.shareLink = `${window.location.origin}/session/${created.id}/watch`;
-      this.session.set(created);
-      await this.router.navigate(['/session', created.id, 'host-live']);
-    } catch (err) {
-      console.error('Failed to create stream review session', err);
-      this.errorMessage = 'Could not create a session. Check the backend connection and try again.';
+      // Normalize in case the row is missing type/status from an older schema.
+      this.session.set({
+        ...created,
+        session_type: created.session_type || sessionType,
+        status: created.status || 'live',
+      });
+
+      if (sessionType === 'team_review' && created.team_id) {
+        await this.dispatchTeamReviewInvites(created.id);
+      }
+
+      this.hostStep.set('session');
+      this.playerOnline.set(false);
+      this.streamLobbyActive.set(true);
+      void this.enterStreamLobby({
+        ...created,
+        session_type: created.session_type || sessionType,
+        status: created.status || 'live',
+      });
+      this.cdr.detectChanges();
     } finally {
       this.creating = false;
       this.cdr.markForCheck();
     }
   }
 
-  onPreviewMetadata(event: Event): void {
-    const video = event.target as HTMLVideoElement;
-    if (!video || !Number.isFinite(video.duration)) return;
-    this.videoDurationSec.set(video.duration);
+  /** Enter host-live after sharing the stream-review link (and seeing student status). */
+  async proceedToStreamHostLive(): Promise<void> {
+    if (!this.sessionId || this.deciding) return;
+    this.deciding = true;
+    this.errorMessage = '';
+    this.cdr.markForCheck();
+    try {
+      this.streamLobbyActive.set(false);
+      await this.teardownLobby();
+      await this.router.navigate(['/session', this.sessionId, 'host-live']);
+    } catch (err) {
+      console.error('[host] proceed to stream host-live failed', err);
+      this.streamLobbyActive.set(true);
+      this.errorMessage = 'Could not open the stream review. Try again.';
+      this.deciding = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  private sessionCreateError(err: unknown, step: 'database' | 'backend' = 'backend'): string {
+    const detail = errorMessage(err, '');
+    const where =
+      step === 'database'
+        ? 'Database rejected the session'
+        : `Backend unreachable at ${this.apiBaseUrl}`;
+    if (!detail) {
+      return `Could not create a session. ${where}.`;
+    }
+    return `Could not create a session. ${where}: ${detail}`;
+  }
+
+  private async registerSessionOnBackend(sessionId: string): Promise<void> {
+    await firstValueFrom(
+      this.http.post<{ session_id: string }>(`${this.apiBaseUrl}/sessions`, {
+        session_id: sessionId,
+      })
+    );
+  }
+
+  private async dispatchTeamReviewInvites(sessionId: string): Promise<void> {
+    try {
+      const sent = await this.sessions.sendTeamReviewSessionInvites(sessionId);
+      this.teamInvitesSent.set(sent);
+      this.errorMessage = '';
+    } catch (err) {
+      console.error('[host] failed to send team review invites', err);
+      this.teamInvitesSent.set(0);
+      const detail = err instanceof Error ? err.message.trim() : '';
+      this.errorMessage = detail
+        ? `Session is ready, but inviting team members failed: ${detail}`
+        : 'Session is ready, but inviting team members failed. You can still share the watch link.';
+    }
     this.cdr.markForCheck();
   }
 
@@ -463,7 +845,13 @@ export class HostComponent implements OnInit, OnDestroy {
     this.lobbyJoinedFor = row.id;
     this.showCancelForm.set(false);
     this.cancelReason.set('');
-    this.videoDurationSec.set(null);
+    this.videoDurationSec.set(
+      row.duration_seconds != null &&
+        Number.isFinite(row.duration_seconds) &&
+        row.duration_seconds > 0
+        ? row.duration_seconds
+        : null
+    );
     this.startWaitingTick();
     void this.loadPlayerName(row.player_id);
 
@@ -482,6 +870,35 @@ export class HostComponent implements OnInit, OnDestroy {
       });
     } catch (err) {
       console.error('Failed to join host lobby channel', err);
+    }
+  }
+
+  /** Stream Review pre-session: track whether the student has opened the watch link. */
+  private async enterStreamLobby(row: ReviewSession): Promise<void> {
+    if (this.lobbyJoinedFor === row.id) return;
+    this.lobbyJoinedFor = row.id;
+    this.playerOnline.set(false);
+    this.presentPlayers.set([]);
+
+    const coach = this.auth.user();
+    try {
+      await this.sessionSync.joinHostLobby(row.id, {
+        onPlayerPresence: (online) => {
+          this.playerOnline.set(online);
+          this.cdr.markForCheck();
+        },
+        onRosterSync: (roster) => {
+          this.presentPlayers.set(roster.filter((p) => p.role === 'player' && !!p.userId));
+          this.cdr.markForCheck();
+        },
+        coach: {
+          role: 'coach',
+          userId: coach?.id,
+          displayName: this.auth.profile()?.display_name ?? 'Coach',
+        },
+      });
+    } catch (err) {
+      console.error('[host] Failed to join stream review lobby', err);
     }
   }
 
@@ -529,12 +946,17 @@ export class HostComponent implements OnInit, OnDestroy {
     this.errorMessage = '';
     this.hostStep.set('choose-mode');
     this.soloEntry.set(null);
+    void this.soloResumable?.cancel();
+    this.soloResumable = null;
     this.selectedSoloFile = null;
     this.uploadingSolo.set(false);
+    this.soloUploadPaused.set(false);
     this.soloUploadProgress.set(0);
     this.playerName.set('Player');
     this.videoDurationSec.set(null);
     this.playerOnline.set(false);
+    this.presentPlayers.set([]);
+    this.streamLobbyActive.set(false);
     this.showCancelForm.set(false);
     this.cancelReason.set('');
     this.lastQuickMessage.set(null);

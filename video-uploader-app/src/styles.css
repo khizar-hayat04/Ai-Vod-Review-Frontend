@@ -3,30 +3,106 @@
 }
 
 :root {
+  /* Soft premium — red/black (site-wide source of truth) */
   --bg-primary: #0a0a0a;
-  --bg-surface: #141414;
-  --bg-surface-alt: #1c1c1c;
+  --bg-surface: #161616;
+  --bg-surface-alt: #1e1e1e;
   --text-primary: #f5f5f5;
   --text-secondary: #9a9a9a;
-  --border-subtle: #2e2e2e;
-  --border-strong: #f5f5f5;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.22);
+  --accent-primary: #dc2626;
+  --accent-bright: #ef4444;
 
   --font-display: 'Orbitron', sans-serif;
   --font-heading: 'Rajdhani', sans-serif;
   --font-mono: 'JetBrains Mono', monospace;
   --font-body: 'Rajdhani', sans-serif;
 
-  /* Shared page inset so <app-header> sits at the same position on every page */
-  --page-shell-padding: clamp(2rem, 5vw, 3.5rem) clamp(1.5rem, 6vw, 5rem);
+  --radius-card: 14px;
+  --radius-control: 12px;
+  --shadow-soft: 0 8px 28px rgba(0, 0, 0, 0.45);
+  --shadow-soft-hover: 0 12px 36px rgba(0, 0, 0, 0.55);
+
+  --page-shell-padding: 1.25rem 1.25rem;
 }
 
-html, body {
+html,
+body {
   width: 100%;
   overflow-x: hidden;
   background: var(--bg-primary);
   color: var(--text-primary);
   font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.45;
   margin: 0;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+}
+
+/* Soft card/panel frame — replaces HUD brackets site-wide */
+.hud-frame {
+  position: relative;
+  background: var(--bg-surface) !important;
+  border: 1px solid var(--border-subtle) !important;
+  border-radius: var(--radius-card) !important;
+  box-shadow: var(--shadow-soft) !important;
+  outline: none !important;
+  border-image: none !important;
+}
+
+.hud-frame::before,
+.hud-frame::after {
+  content: none !important;
+  display: none !important;
+  border: none !important;
+  background: none !important;
+  box-shadow: none !important;
+}
+
+/* Soft controls */
+button:not(.bell-trigger):not(.profile-trigger):not(.play-fab),
+.cta-button,
+.copy-btn,
+.ready-btn,
+.start-btn,
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
+select,
+textarea {
+  border-radius: var(--radius-control);
+  transition:
+    background 150ms ease,
+    border-color 150ms ease,
+    box-shadow 150ms ease,
+    color 150ms ease,
+    transform 150ms ease,
+    opacity 150ms ease;
+}
+
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
+select,
+textarea {
+  background: var(--bg-surface-alt);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+}
+
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.2);
 }
 
 .status-dot {
@@ -39,7 +115,8 @@ html, body {
 }
 
 .status-dot.is-active {
-  background: var(--text-primary);
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
 }
 
 .status-dot.is-inactive {
@@ -52,4 +129,250 @@ html, body {
   letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--text-secondary);
+}
+
+/* Shared workspace stat cards */
+.stats-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  gap: 0.85rem;
+  margin: 1.5rem 0 1.75rem;
+}
+
+.stats-row .stat-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 6.25rem;
+  box-sizing: border-box;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-soft);
+  padding: 1rem 1.15rem 1.1rem;
+}
+
+.stats-row .stat-label {
+  margin: 0 0 0.65rem;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.stats-row .stat-value-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: auto;
+}
+
+.stats-row .stat-value {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-weight: 700;
+  font-size: clamp(1.75rem, 2.6vw, 2.15rem);
+  line-height: 1;
+  letter-spacing: 0.02em;
+}
+
+.stats-row .stat-trend {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.panel-heading {
+  margin: 0 0 0.85rem;
+}
+
+.panel-heading .panel-eyebrow {
+  margin: 0 0 0.3rem;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.panel-heading .panel-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+/* Custom file picker — hides native OS control */
+.file-pick {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.55rem;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.file-pick-native {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.file-pick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+}
+
+.file-pick-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-soft);
+  font-family: var(--font-heading);
+  font-weight: 700;
+  font-size: 0.95rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 0.75rem 1.25rem;
+  cursor: pointer;
+}
+
+.file-pick-actions .cta-button {
+  flex: 0 0 auto;
+}
+
+.file-pick-stop,
+.file-pick-cancel {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-heading);
+  font-weight: 700;
+  font-size: 0.9rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 0.75rem 1.1rem;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+.file-pick-stop {
+  color: #fff;
+  background: var(--accent-primary, #dc2626);
+  border: 1px solid var(--accent-primary, #dc2626);
+  box-shadow: 0 8px 24px rgba(220, 38, 38, 0.28);
+}
+
+.file-pick-stop:hover {
+  filter: brightness(1.08);
+}
+
+.file-pick-cancel {
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+}
+
+.file-pick-cancel:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.45));
+}
+
+.file-pick-btn:hover:not(:disabled) {
+  color: #fff;
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  box-shadow: 0 8px 24px rgba(220, 38, 38, 0.28);
+  transform: translateY(-1px);
+}
+
+.file-pick-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.file-pick-btn:focus-visible,
+.file-pick-stop:focus-visible,
+.file-pick-cancel:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 3px;
+}
+
+.file-pick-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.file-pick-progress-label {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.file-pick-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.file-pick-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--text-primary);
+  transition: width 0.15s ease-out;
+}
+
+.file-pick-name {
+  margin: 0;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button,
+  .cta-button,
+  .copy-btn,
+  .file-pick-btn,
+  input,
+  select,
+  textarea {
+    transition: none;
+  }
 }

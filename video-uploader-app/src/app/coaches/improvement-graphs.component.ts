@@ -42,8 +42,8 @@ export class ImprovementGraphsComponent {
   }
 
   chartFor(student: CoachImprovedStudent): ProgressChart {
-    const before = student.baselineRankTier;
-    const after = student.currentRankTier;
+    const before = student.baselineRankTier ?? 0;
+    const after = student.currentRankTier ?? before;
     const min = Math.min(before, after);
     const max = Math.max(before, after);
     const span = Math.max(1, max - min);
@@ -85,7 +85,7 @@ export class ImprovementGraphsComponent {
   }
 
   formatDelta(student: CoachImprovedStudent): string {
-    const d = student.rankDelta;
+    const d = student.rankDelta ?? 0;
     return d > 0 ? `+${d} tiers` : `${d} tiers`;
   }
 

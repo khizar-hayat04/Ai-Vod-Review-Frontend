@@ -62,18 +62,27 @@
       <div class="card-stats">
         <div class="card-stat">
           <p class="stat-label">Students</p>
-          <p class="stat-value">{{ p.totalStudents }}</p>
+          <div class="stat-value-row">
+            <p class="stat-value">{{ p.totalStudents }}</p>
+            <span class="stat-trend">total</span>
+          </div>
         </div>
         <div class="card-stat">
           <p class="stat-label">Sessions</p>
-          <p class="stat-value">{{ p.totalSessions }}</p>
+          <div class="stat-value-row">
+            <p class="stat-value">{{ p.totalSessions }}</p>
+            <span class="stat-trend">total</span>
+          </div>
         </div>
         <div class="card-stat">
-          <p class="stat-label">Ranked up</p>
-          <p class="stat-value">
-            {{ p.studentsRankedUp }}
-            <span class="stat-of">/ {{ p.studentsWithBaseline }}</span>
-          </p>
+          <p class="stat-label">Ranked Up</p>
+          <div class="stat-value-row">
+            <p class="stat-value">
+              {{ p.studentsRankedUp }}
+              <span class="stat-of">/ {{ p.studentsWithBaseline }}</span>
+            </p>
+            <span class="stat-trend">delta</span>
+          </div>
         </div>
       </div>
 

@@ -8,21 +8,28 @@ import {
   signal,
   computed,
   effect,
+  untracked,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { SessionsService } from '../sessions/sessions.service';
-import { SessionSyncService } from '../sessions/session-sync.service';
+import {
+  PresentParticipant,
+  SessionSyncService,
+} from '../sessions/session-sync.service';
 import { SessionNotesService } from '../sessions/session-notes.service';
 import { ExplanationsService } from '../sessions/explanations.service';
 import { VoiceSessionService } from '../voice/voice-session.service';
 import { VideoReviewComponent } from '../video-review.component';
 import { AuthService } from '../auth/auth.service';
 import { ReviewSession, SessionType } from '../sessions/session.model';
-import { StreamReviewStageComponent } from './stream-review-stage.component';
-import { StreamReviewFeedService } from './stream-review-feed.service';
+import {
+  StreamFeedId,
+  StreamReviewFeedService,
+} from './stream-review-feed.service';
 import { AppHeaderComponent } from '../shared/app-header/app-header.component';
+import { SessionPresenceRosterComponent } from './session-presence-roster.component';
 import { SessionEndSummary, formatSessionElapsed } from './session-timer';
 
 @Component({
@@ -32,20 +39,53 @@ import { SessionEndSummary, formatSessionElapsed } from './session-timer';
     CommonModule,
     RouterLink,
     VideoReviewComponent,
-    StreamReviewStageComponent,
     AppHeaderComponent,
+    SessionPresenceRosterComponent,
   ],
   template: `
-    <div class="host-live-shell">
+    <div
+      class="host-live-shell"
+      [class.is-stream-fill]="isLiveStreamShell() && !loading() && !errorMessage() && !sessionSummary()"
+    >
       <app-header />
       <p class="session-mode-label">{{
-        isStreamReview() ? 'STREAM REVIEW' : isSolo() ? 'SOLO RECORDING' : 'HOST LIVE'
+        isTeamReview()
+          ? 'TEAM REVIEW'
+          : isStreamReview()
+            ? 'STREAM REVIEW'
+            : isSolo()
+              ? 'SOLO RECORDING'
+              : 'HOST LIVE'
       }}</p>
 
       @if (timerActive()) {
         <p class="session-timer" aria-live="polite">
           Session time · {{ formatElapsed(elapsedSec()) }}
         </p>
+      }
+
+      @if ((isTeamReview() || isStreamReview() || isClassicLive()) && presentOthers().length > 0) {
+        <app-session-presence-roster
+          [participants]="presentOthers()"
+          ariaLabel="Connected students"
+        />
+      }
+
+      @if (!loading() && !errorMessage() && !sessionSummary() && isTeamVodMode()) {
+        <div class="host-share-bar" aria-label="Share session link">
+          <label class="host-share-label" for="team-vod-share-link">Share Link</label>
+          <div class="share-row host-share-row">
+            <input
+              id="team-vod-share-link"
+              type="text"
+              [value]="playerReviewLink()"
+              readonly
+            />
+            <button type="button" class="btn-primary" (click)="copyReviewLink()">
+              {{ copied() ? 'Copied' : 'Copy' }}
+            </button>
+          </div>
+        </div>
       }
 
       @if (loading()) {
@@ -80,6 +120,9 @@ import { SessionEndSummary, formatSessionElapsed } from './session-timer';
               <strong class="summary-value">{{ summary.explanations }}</strong>
             </li>
           </ul>
+          @if (endError()) {
+            <p class="voice-error">{{ endError() }}</p>
+          }
           <button type="button" class="btn-primary" (click)="dismissSummary()">Dismiss</button>
         </section>
       } @else if (showShareAfterFinish()) {
@@ -96,110 +139,7 @@ import { SessionEndSummary, formatSessionElapsed } from './session-timer';
           </div>
           <a routerLink="/host" class="btn-secondary">Back to Host</a>
         </section>
-      } @else if (isStreamReview()) {
-        @if (voice.enabled) {
-          @if (voiceError()) {
-            <p class="voice-error">Voice: {{ voiceError() }}</p>
-          } @else if (!voice.isJoined()) {
-            <p class="status-label">Connecting voice…</p>
-          }
-          @if (voice.needsAudioUnlock()) {
-            <p class="voice-error">
-              Browser blocked player audio.
-              <button type="button" class="btn-primary" (click)="unlockVoiceAudio()">
-                Click to enable voice
-              </button>
-            </p>
-          }
-        }
-
-        <div class="stream-review-chrome">
-          <div class="presence-row">
-            <span
-              class="status-dot"
-              [class.is-online]="otherPartyOnline()"
-              [class.is-inactive]="!otherPartyOnline()"
-              aria-hidden="true"
-            ></span>
-            <span class="status-label">
-              {{ otherPartyOnline() ? 'Player is online' : 'Waiting for player…' }}
-            </span>
-            @if (voice.enabled) {
-              <button
-                type="button"
-                class="btn-secondary mic-toggle"
-                (click)="toggleVoiceMic()"
-                [disabled]="!voice.isJoined()"
-                [attr.aria-pressed]="!voice.micMuted()"
-              >
-                {{
-                  !voice.isJoined()
-                    ? 'Voice…'
-                    : voice.micMuted()
-                      ? 'Mic muted'
-                      : 'Mic live'
-                }}
-              </button>
-            }
-          </div>
-          <div class="share-row stream-link-row">
-            <input type="text" [value]="playerReviewLink()" readonly />
-            <button type="button" class="btn-primary" (click)="copyReviewLink()">
-              {{ copied() ? 'Copied' : 'Copy link' }}
-            </button>
-          </div>
-        </div>
-
-        <app-stream-review-stage
-          role="coach"
-          [sessionId]="sessionId"
-          [coachId]="session()?.coach_id ?? null"
-          [playerId]="session()?.player_id ?? null"
-        />
-
-        <footer class="session-end-bar">
-          @if (!confirmEnd()) {
-            <button
-              type="button"
-              class="btn-end"
-              (click)="requestEndSession()"
-              [disabled]="ending()"
-            >
-              End Session
-            </button>
-          } @else {
-            <div class="confirm-end hud-frame" role="alertdialog" aria-labelledby="end-confirm-title">
-              <p id="end-confirm-title" class="confirm-title">
-                Are you sure you want to end this session?
-              </p>
-              <p class="confirm-desc">
-                Voice disconnects and the session moves to reviewing.
-              </p>
-              @if (endError()) {
-                <p class="voice-error">{{ endError() }}</p>
-              }
-              <div class="confirm-actions">
-                <button
-                  type="button"
-                  class="btn-end"
-                  (click)="confirmEndSession()"
-                  [disabled]="ending()"
-                >
-                  {{ ending() ? 'Working…' : 'Yes, end session' }}
-                </button>
-                <button
-                  type="button"
-                  class="btn-cancel"
-                  (click)="cancelEndSession()"
-                  [disabled]="ending()"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          }
-        </footer>
-      } @else if (videoUrl && sessionId) {
+      } @else if (sessionId && (videoUrl || isLiveStreamShell())) {
         @if (!isSolo() && voice.enabled) {
           @if (voiceError()) {
             <p class="voice-error">Voice: {{ voiceError() }}</p>
@@ -215,10 +155,124 @@ import { SessionEndSummary, formatSessionElapsed } from './session-timer';
             </p>
           }
         }
-        <section class="live-player-block">
+        @if (isLiveStreamShell()) {
+          <div class="stream-review-chrome">
+            <div class="presence-row">
+              <span
+                class="status-dot"
+                [class.is-online]="otherPartyOnline()"
+                [class.is-inactive]="!otherPartyOnline()"
+                aria-hidden="true"
+              ></span>
+              <span class="status-label">
+                @if (isTeamStreamMode()) {
+                  {{
+                    otherPartyOnline()
+                      ? 'Players online'
+                      : 'Waiting for players…'
+                  }}
+                } @else {
+                  {{
+                    otherPartyOnline()
+                      ? 'Student has joined'
+                      : 'Waiting for student…'
+                  }}
+                }
+              </span>
+              @if (voice.enabled) {
+                <button
+                  type="button"
+                  class="btn-secondary mic-toggle"
+                  (click)="toggleVoiceMic()"
+                  [disabled]="!voice.isJoined()"
+                  [attr.aria-pressed]="!voice.micMuted()"
+                >
+                  {{
+                    !voice.isJoined()
+                      ? 'Voice…'
+                      : voice.micMuted()
+                        ? 'Mic muted'
+                        : 'Mic live'
+                  }}
+                </button>
+              }
+              @if (voice.enabled && voice.supportsScreenShare) {
+                <button
+                  type="button"
+                  class="btn-secondary share-toggle"
+                  [class.is-live]="voice.isScreenSharing()"
+                  (click)="toggleStreamScreenShare()"
+                  [disabled]="!voice.isJoined()"
+                >
+                  {{
+                    !voice.isJoined()
+                      ? 'Voice…'
+                      : voice.isScreenSharing()
+                        ? 'Stop Sharing'
+                        : 'Share My Screen'
+                  }}
+                </button>
+              }
+            </div>
+            @if (voice.screenShareError(); as shareErr) {
+              <p class="voice-error">{{ shareErr }}</p>
+            }
+            <div class="feed-switcher" role="tablist" aria-label="Screen feed">
+              <button
+                type="button"
+                role="tab"
+                class="feed-tab"
+                [class.is-active]="streamSelectedFeed() === 'player'"
+                [disabled]="!streamPlayerActive()"
+                (click)="selectStreamFeed('player')"
+                [attr.aria-selected]="streamSelectedFeed() === 'player'"
+              >
+                Player's Screen
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="feed-tab"
+                [class.is-active]="streamSelectedFeed() === 'coach'"
+                [disabled]="!streamCoachActive()"
+                (click)="selectStreamFeed('coach')"
+                [attr.aria-selected]="streamSelectedFeed() === 'coach'"
+              >
+                Coach's Screen
+              </button>
+            </div>
+          </div>
+        }
+        @if (isTeamVodMode() && voice.enabled) {
+          <div class="stream-review-chrome">
+            <button
+              type="button"
+              class="btn-secondary mic-toggle"
+              (click)="toggleVoiceMic()"
+              [disabled]="!voice.isJoined()"
+              [attr.aria-pressed]="!voice.micMuted()"
+            >
+              {{
+                !voice.isJoined()
+                  ? 'Voice…'
+                  : voice.micMuted()
+                    ? 'Mic muted'
+                    : 'Mic live'
+              }}
+            </button>
+          </div>
+        }
+        <section
+          class="live-player-block"
+          [class.is-fill]="isLiveStreamShell()"
+        >
           <app-video-review
-            [videoUrl]="videoUrl"
+            [videoUrl]="isLiveStreamShell() ? null : videoUrl"
+            [mediaStream]="isLiveStreamShell() ? streamMainStream() : null"
+            [liveStreamMode]="isLiveStreamShell() && !!streamMainStream()"
+            [hideBuiltInScreenShare]="isLiveStreamShell()"
             [syncSessionId]="sessionId"
+            [externalSync]="isTeamVodMode() || isLiveStreamShell() || isClassicLive()"
             [coachId]="session()?.coach_id ?? null"
             [playerId]="session()?.player_id ?? null"
           ></app-video-review>
@@ -286,7 +340,7 @@ import { SessionEndSummary, formatSessionElapsed } from './session-timer';
   styleUrl: './host-live.component.css',
 })
 export class HostLiveComponent implements OnInit, OnDestroy {
-  @ViewChild(StreamReviewStageComponent) streamStage?: StreamReviewStageComponent;
+  @ViewChild(VideoReviewComponent) videoReview?: VideoReviewComponent;
 
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -314,7 +368,14 @@ export class HostLiveComponent implements OnInit, OnDestroy {
   readonly elapsedSec = signal(0);
   readonly timerActive = signal(false);
   readonly sessionSummary = signal<SessionEndSummary | null>(null);
+  /** Full presence roster (coach + players); UI shows others only. */
+  readonly presentRoster = signal<PresentParticipant[]>([]);
   videoUrl: SafeResourceUrl | null = null;
+
+  /** Coach UI: connected players only (not self). */
+  readonly presentOthers = computed(() =>
+    this.presentRoster().filter((p) => p.role === 'player' && !!p.userId)
+  );
 
   private timerStartedAt: number | null = null;
   private timerInterval: ReturnType<typeof setInterval> | null = null;
@@ -335,6 +396,71 @@ export class HostLiveComponent implements OnInit, OnDestroy {
   readonly isStreamReview = computed(
     () => (this.session()?.session_type ?? null) === ('stream_review' satisfies SessionType)
   );
+
+  /** Classic Live VOD session (coach + player). */
+  readonly isClassicLive = computed(
+    () => (this.session()?.session_type ?? null) === ('live' satisfies SessionType)
+  );
+
+  readonly isTeamReview = computed(
+    () => (this.session()?.session_type ?? null) === ('team_review' satisfies SessionType)
+  );
+
+  /** Team Path B — live screen share, no VOD (same shell as Stream Review). */
+  readonly isTeamStreamMode = computed(
+    () => this.isTeamReview() && !this.session()?.video_url
+  );
+
+  /** Team Path A — uploaded VOD with multi-player sync. */
+  readonly isTeamVodMode = computed(
+    () => this.isTeamReview() && !!this.session()?.video_url
+  );
+
+  /**
+   * Stream Review + Team Review stream option share the same host chrome
+   * (VideoReview, dual share, feed switcher).
+   */
+  readonly isLiveStreamShell = computed(
+    () => this.isStreamReview() || this.isTeamStreamMode()
+  );
+
+  readonly streamSelectedFeed = this.streamFeed.selectedFeed;
+  readonly streamCoachActive = computed(() => this.voice.isRoleSharing('coach'));
+  readonly streamPlayerActive = computed(() => this.voice.isRoleSharing('player'));
+  readonly streamMainStream = computed(() => {
+    if (!this.isLiveStreamShell()) return null;
+    const selected = this.streamSelectedFeed();
+    if (!selected) return null;
+    return this.voice.screenStreamForRole(selected);
+  });
+
+  private prevStreamCoachActive = false;
+  private prevStreamPlayerActive = false;
+
+  /** Auto-select / clear main feed when either side starts or stops sharing. */
+  private readonly watchStreamFeedLifecycle = effect(() => {
+    if (!this.isLiveStreamShell()) return;
+    const coachActive = this.streamCoachActive();
+    const playerActive = this.streamPlayerActive();
+
+    untracked(() => {
+      if (coachActive && !this.prevStreamCoachActive) {
+        this.streamFeed.onShareStarted('coach', this.sessionSync);
+      } else if (!coachActive && this.prevStreamCoachActive) {
+        this.streamFeed.onShareStopped('coach', playerActive, this.sessionSync);
+      }
+
+      if (playerActive && !this.prevStreamPlayerActive) {
+        this.streamFeed.onShareStarted('player', this.sessionSync);
+      } else if (!playerActive && this.prevStreamPlayerActive) {
+        this.streamFeed.onShareStopped('player', coachActive, this.sessionSync);
+      }
+
+      this.prevStreamCoachActive = coachActive;
+      this.prevStreamPlayerActive = playerActive;
+      this.cdr.markForCheck();
+    });
+  });
 
   readonly playerReviewLink = computed(() => {
     if (!this.sessionId || typeof window === 'undefined') return '';
@@ -360,6 +486,25 @@ export class HostLiveComponent implements OnInit, OnDestroy {
     if (!this.voiceLeftExplicitly && !this.isSolo()) {
       void this.voice.leave();
     }
+  }
+
+  selectStreamFeed(feed: StreamFeedId): void {
+    if (!this.isLiveStreamShell()) return;
+    if (feed === 'coach' && !this.streamCoachActive()) return;
+    if (feed === 'player' && !this.streamPlayerActive()) return;
+    this.streamFeed.chooseFeed(feed, this.sessionSync);
+    this.cdr.markForCheck();
+  }
+
+  toggleStreamScreenShare(): void {
+    if (!this.isLiveStreamShell()) return;
+    if (!this.voice.enabled || !this.voice.isJoined()) return;
+    if (this.voice.isScreenSharing()) {
+      this.voice.stopScreenShare();
+    } else {
+      this.voice.startScreenShare();
+    }
+    this.cdr.markForCheck();
   }
 
   formatElapsed(totalSeconds: number): string {
@@ -408,6 +553,12 @@ export class HostLiveComponent implements OnInit, OnDestroy {
       } else {
         this.voiceLeftExplicitly = true;
         this.pendingShareAfterSummary = !updated.player_id;
+        if (this.sessions.lastSoloNotifyError) {
+          this.endError.set(
+            'Recording finished, but notifying the player failed. Ask them to refresh or open Workspace.'
+          );
+          this.sessions.lastSoloNotifyError = null;
+        }
       }
 
       this.stopSessionTimer();
@@ -513,7 +664,24 @@ export class HostLiveComponent implements OnInit, OnDestroy {
       }
 
       if (session.session_type === 'stream_review') {
-        // No uploaded VOD yet — placeholder + presence + voice only.
+        // Reuse the Live Session host-live room (video-review). Presence shows student icon.
+        if (session.video_url) {
+          this.videoUrl = this.sanitizer.bypassSecurityTrustResourceUrl(session.video_url);
+        }
+        void this.joinStreamPresence(sessionId);
+        void this.joinVoice(sessionId);
+        return;
+      }
+
+      if (session.session_type === 'team_review') {
+        if (!session.video_url) {
+          // Stream option — same VideoReview + dual-share shell as stream_review.
+          void this.joinStreamPresence(sessionId);
+          void this.joinVoice(sessionId);
+          return;
+        }
+        // Path A: VOD + host-owned channel (externalSync) for multi-player presence.
+        this.videoUrl = this.sanitizer.bypassSecurityTrustResourceUrl(session.video_url);
         void this.joinStreamPresence(sessionId);
         void this.joinVoice(sessionId);
         return;
@@ -528,6 +696,8 @@ export class HostLiveComponent implements OnInit, OnDestroy {
         // Solo has no Daily mic — start the clock when the recording room opens.
         this.ensureSessionTimer();
       } else {
+        // Classic live: presence roster + voice (same channel pattern as stream/team).
+        void this.joinStreamPresence(sessionId);
         void this.joinVoice(sessionId);
       }
     } catch (err) {
@@ -547,13 +717,17 @@ export class HostLiveComponent implements OnInit, OnDestroy {
           this.otherPartyOnline.set(online);
           this.cdr.markForCheck();
         },
+        onRosterSync: (roster) => {
+          this.presentRoster.set(roster);
+          this.cdr.markForCheck();
+        },
         onEvent: (event) => {
           if (event.type === 'feed_select') {
             this.streamFeed.applyRemoteSelect(event.feed);
             this.cdr.markForCheck();
             return;
           }
-          this.streamStage?.applyRemoteSync(event);
+          this.videoReview?.applyRemoteSync(event);
         },
         coach: {
           role: 'coach',

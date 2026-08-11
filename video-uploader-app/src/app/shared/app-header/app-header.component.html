@@ -1,7 +1,24 @@
-<header class="app-header">
+<header class="app-header" [class.is-workspace]="showSearch">
   <a routerLink="/" class="brand-mark" routerLinkActive="is-active" [routerLinkActiveOptions]="{ exact: true }">
     Elusive
   </a>
+
+  @if (showSearch && isLoggedIn()) {
+    <label class="header-search" aria-label="Search (coming soon)">
+      <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75">
+        <circle cx="11" cy="11" r="7" />
+        <path d="M20 20l-3.5-3.5" stroke-linecap="round" />
+      </svg>
+      <input
+        type="search"
+        class="search-input"
+        placeholder="Search…"
+        tabindex="-1"
+        readonly
+        aria-disabled="true"
+      />
+    </label>
+  }
 
   <div class="header-right">
     <nav class="header-nav" aria-label="Main">
@@ -23,7 +40,7 @@
         }
 
         @if (isPlayer()) {
-          <a routerLink="/my-coaches" class="nav-link" routerLinkActive="is-active">
+          <a routerLink="/workspace" class="nav-link" routerLinkActive="is-active">
             Workspace
           </a>
         }
@@ -42,6 +59,132 @@
     </nav>
 
     @if (isLoggedIn()) {
+      <div class="bell-menu" (click)="$event.stopPropagation()">
+        <button
+          type="button"
+          class="bell-trigger"
+          (click)="toggleBell($event)"
+          [attr.aria-expanded]="bellOpen()"
+          aria-haspopup="true"
+          aria-label="Notifications"
+        >
+          <svg class="bell-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path
+              d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <path d="M13.73 21a2 2 0 0 1-3.46 0" stroke-linecap="round" />
+          </svg>
+          @if (unreadCount() > 0) {
+            <span class="bell-badge">{{ unreadCount() > 99 ? '99+' : unreadCount() }}</span>
+          }
+        </button>
+
+        @if (bellOpen()) {
+          <div class="bell-panel" role="dialog" aria-label="Notifications">
+            <div class="bell-panel-head">
+              <p class="bell-panel-title">Notifications</p>
+            </div>
+
+            @if (notificationsLoading()) {
+              <p class="bell-empty">Loading…</p>
+            } @else if (notifications().length === 0) {
+              <p class="bell-empty">No notifications yet</p>
+            } @else {
+              <ul class="bell-list">
+                @for (n of notifications(); track n.id) {
+                  <li
+                    class="bell-item"
+                    [class.is-unread]="!n.readAt"
+                    [class.is-clickable]="isSoloReady(n) || isTeamReviewStarted(n)"
+                    (click)="onNotificationClick(n)"
+                  >
+                    <div class="bell-item-top">
+                      <p class="bell-item-body">{{ notificationBody(n) }}</p>
+                      <button
+                        type="button"
+                        class="bell-dismiss"
+                        aria-label="Dismiss notification"
+                        title="Dismiss"
+                        (click)="dismissNotification(n); $event.stopPropagation()"
+                      >
+                        ×
+                      </button>
+                    </div>
+                    <p class="bell-item-meta">{{ formatWhen(n.createdAt) }}</p>
+
+                    @if (isTeamInvite(n)) {
+                      @if (inviteResolved(n); as resolved) {
+                        <p class="bell-resolved">
+                          {{ resolved === 'accepted' ? 'Accepted' : 'Declined' }}
+                        </p>
+                      } @else {
+                        <div class="bell-actions" (click)="$event.stopPropagation()">
+                          <button
+                            type="button"
+                            class="bell-btn"
+                            [disabled]="actionBusyId() === n.id"
+                            (click)="acceptTeamInvite(n)"
+                          >
+                            Accept
+                          </button>
+                          <button
+                            type="button"
+                            class="bell-btn bell-btn-ghost"
+                            [disabled]="actionBusyId() === n.id"
+                            (click)="declineTeamInvite(n)"
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      }
+                    }
+
+                    @if (isSoloReady(n)) {
+                      <div class="bell-actions" (click)="$event.stopPropagation()">
+                        <button
+                          type="button"
+                          class="bell-btn"
+                          (click)="openSoloReview(n)"
+                        >
+                          Open review
+                        </button>
+                        <button
+                          type="button"
+                          class="bell-btn"
+                          [class.bell-btn-ghost]="!isWatchLaterSaved(n)"
+                          [class.bell-btn-saved]="isWatchLaterSaved(n)"
+                          [disabled]="watchLaterBusyId() === n.id"
+                          (click)="saveWatchLater(n)"
+                        >
+                          {{ isWatchLaterSaved(n) ? 'Saved' : 'Watch Later' }}
+                        </button>
+                      </div>
+                    }
+
+                    @if (isTeamReviewStarted(n)) {
+                      <div class="bell-actions">
+                        <button
+                          type="button"
+                          class="bell-btn"
+                          [disabled]="actionBusyId() === n.id"
+                          (click)="joinTeamReviewSession(n); $event.stopPropagation()"
+                        >
+                          {{ actionBusyId() === n.id ? 'Joining…' : 'Join Session' }}
+                        </button>
+                      </div>
+                    }
+                  </li>
+                }
+              </ul>
+            }
+          </div>
+        }
+      </div>
+    }
+
+    @if (isLoggedIn() && showAccount) {
       <div class="profile-menu" (click)="$event.stopPropagation()">
         <button
           type="button"
@@ -52,6 +195,9 @@
           [attr.aria-label]="'Account menu for ' + displayName()"
         >
           <span class="profile-avatar" aria-hidden="true">{{ avatarInitial() }}</span>
+          @if (showUserName) {
+            <span class="profile-trigger-name">{{ displayName() }}</span>
+          }
         </button>
 
         @if (menuOpen()) {

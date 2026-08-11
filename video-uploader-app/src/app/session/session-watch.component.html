@@ -1,13 +1,30 @@
 <div class="watch-shell">
   <app-header />
   <p class="session-mode-label">{{
-    isReviewing() ? 'REVIEW MODE' : isStreamReview() ? 'STREAM REVIEW' : 'LIVE WATCH'
+    isReviewing()
+      ? 'REVIEW MODE'
+      : isTeamReview()
+        ? 'TEAM REVIEW'
+        : isStreamReview()
+          ? 'STREAM REVIEW'
+          : 'LIVE WATCH'
   }}</p>
 
   @if (timerActive() && !isReviewing()) {
     <p class="session-timer" aria-live="polite">
       Session time · {{ formatElapsed(elapsedSec()) }}
     </p>
+  }
+
+  @if (
+    (isTeamReview() || isStreamReview() || isClassicLive()) &&
+    !isReviewing() &&
+    presentOthers().length > 0
+  ) {
+    <app-session-presence-roster
+      [participants]="presentOthers()"
+      ariaLabel="Connected participants"
+    />
   }
 
   @if (loading()) {
@@ -19,67 +36,83 @@
       <button type="button" class="btn-primary" (click)="goBack()">Back</button>
     </section>
   } @else if (session(); as s) {
-    @if (isStreamReview() && !isReviewing() && !isDeclined()) {
-      <div class="stream-review-watch">
-        <div class="stream-review-chrome">
-          <div class="presence-row">
-            <span
-              class="status-dot"
-              [class.is-online]="otherPartyOnline()"
-              [class.is-inactive]="!otherPartyOnline()"
-              aria-hidden="true"
-            ></span>
-            <span class="status-label">
-              {{ otherPartyOnline() ? 'Coach is online' : 'Waiting for coach…' }}
-            </span>
-          </div>
-          <div class="watch-controls stream-voice-controls">
-            @if (voice.enabled) {
-              <button
-                type="button"
-                class="ctrl-btn"
-                (click)="onMicToggle()"
-                [disabled]="!voiceJoined()"
-                [attr.aria-pressed]="!voiceMicMuted()"
-                [title]="voiceJoined() ? (voiceMicMuted() ? 'Unmute mic' : 'Mute mic') : 'Connecting voice…'"
-              >
-                {{ !voiceJoined() ? 'Voice…' : voiceMicMuted() ? 'Mic muted' : 'Mic live' }}
-              </button>
-              <label class="mic-volume">
-                <span class="ctrl-label">Coach vol</span>
-                <input
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.01"
-                  [value]="remoteVolume()"
-                  (input)="onMicVolumeInput($event)"
-                  [disabled]="!voiceJoined()"
-                  aria-label="Coach voice volume"
-                />
-              </label>
-            }
-          </div>
-          @if (voice.enabled && voiceError()) {
-            <p class="voice-error">Voice: {{ voiceError() }}</p>
-          }
-          @if (voice.enabled && voice.needsAudioUnlock()) {
-            <p class="voice-error">
-              Browser blocked coach audio.
-              <button type="button" class="ctrl-btn" (click)="unlockVoiceAudio()">
-                Click to enable voice
-              </button>
-            </p>
-          }
+    @if (isLiveStreamShell() && !isReviewing() && !isDeclined()) {
+      <div class="stream-review-chrome">
+        <div class="presence-row">
+          <span
+            class="status-dot"
+            [class.is-online]="otherPartyOnline()"
+            [class.is-inactive]="!otherPartyOnline()"
+            aria-hidden="true"
+          ></span>
+          <span class="status-label">
+            {{ otherPartyOnline() ? 'Coach is online' : 'Waiting for coach…' }}
+          </span>
         </div>
-        <app-stream-review-stage role="player" [sessionId]="sessionId" />
+
+        <div class="feed-switcher" role="tablist" aria-label="Screen feed">
+          <button
+            type="button"
+            role="tab"
+            class="feed-tab"
+            [class.is-active]="streamSelectedFeed() === 'player'"
+            [disabled]="!streamPlayerActive()"
+            (click)="selectStreamFeed('player')"
+            [attr.aria-selected]="streamSelectedFeed() === 'player'"
+          >
+            Player's Screen
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="feed-tab"
+            [class.is-active]="streamSelectedFeed() === 'coach'"
+            [disabled]="!streamCoachActive()"
+            (click)="selectStreamFeed('coach')"
+            [attr.aria-selected]="streamSelectedFeed() === 'coach'"
+          >
+            Coach's Screen
+          </button>
+        </div>
       </div>
-    } @else {
+    }
     <div class="watch-stage" [class.is-dimmed]="showWaitingOverlay() || isDeclined()">
       <div class="watch-layout">
         <section class="player-column">
-          <div class="video-frame" #videoWrapper>
-            @if (s.video_url) {
+          <div
+            class="video-frame"
+            #videoWrapper
+            [class.is-stream-main]="isLiveStreamShell() && !isReviewing()"
+          >
+            @if (isLiveStreamShell() && !isReviewing()) {
+              <!-- Selected coach/player share fills the main player (not PiP). -->
+              <div class="video-wrapper is-stream-main">
+                @if (streamMainStream(); as screenStream) {
+                  @if (streamMainFeedLabel(); as label) {
+                    <span class="feed-badge">{{ label }}</span>
+                  }
+                  <video
+                    #videoEl
+                    #screenShareVideo
+                    [srcObject]="screenStream"
+                    autoplay
+                    playsinline
+                    muted
+                    [style.transform]="videoTransform"
+                    (loadedmetadata)="playScreenShareVideo($event)"
+                    (click)="blockVideoInteract($event)"
+                  ></video>
+                  <canvas #canvasEl class="draw-canvas"></canvas>
+                } @else {
+                  <div class="video-missing stream-waiting">
+                    <p class="status-label">Start Screen Share</p>
+                    <p class="status-hint">
+                      Share your screen anytime. Use the tabs above to switch when both of you are sharing.
+                    </p>
+                  </div>
+                }
+              </div>
+            } @else if (s.video_url) {
               <div class="video-wrapper">
                 <video
                   #videoEl
@@ -154,6 +187,7 @@
               </div>
             }
 
+            @if (!(isLiveStreamShell() && !isReviewing())) {
             <div class="seek-row" [attr.aria-hidden]="isReviewing() ? null : 'true'">
               @if (isReviewing()) {
                 <button
@@ -219,6 +253,8 @@
               </div>
               <span class="time-label">{{ formatTime(currentTime) }} / {{ formatTime(duration) }}</span>
             </div>
+            }
+
           </div>
 
           <div class="watch-controls">
@@ -271,13 +307,36 @@
                 </label>
               }
 
-              <button
-                type="button"
-                class="ctrl-btn ask-btn"
-                (click)="onAskQuestion()"
-              >
-                Ask a question
-              </button>
+              @if (isLiveStreamShell() && voice.enabled && voice.supportsScreenShare) {
+                <button
+                  type="button"
+                  class="ctrl-btn share-btn"
+                  [class.is-live]="voice.isScreenSharing()"
+                  (click)="toggleStreamScreenShare()"
+                  [disabled]="!voiceJoined()"
+                >
+                  {{
+                    !voiceJoined()
+                      ? 'Voice…'
+                      : voice.isScreenSharing()
+                        ? 'Stop Sharing'
+                        : 'Share My Screen'
+                  }}
+                </button>
+                @if (voice.screenShareError(); as shareErr) {
+                  <p class="voice-error">{{ shareErr }}</p>
+                }
+              }
+
+              @if (!isLiveStreamShell()) {
+                <button
+                  type="button"
+                  class="ctrl-btn ask-btn"
+                  (click)="onAskQuestion()"
+                >
+                  Ask a question
+                </button>
+              }
             }
           </div>
           @if (!isReviewing() && voice.enabled && voiceError()) {
@@ -412,7 +471,7 @@
       }
 
       @if (
-        !isStreamReview() &&
+        !isLiveStreamShell() &&
         !showWaitingOverlay() &&
         !isDeclined() &&
         !isReviewing() &&
@@ -447,8 +506,8 @@
       }
     </div>
 
-    <!-- Same PiP shell as Compare: coach screen share attaches as a <video>, not an iframe. -->
-    @if (voice.remoteScreenStream(); as screenStream) {
+    <!-- Live VOD sessions: coach screen stays in PiP. Stream shells use the main player above. -->
+    @if (!isLiveStreamShell() && voice.remoteScreenStream(); as screenStream) {
       <app-pip-overlay title="Coach screen" [closable]="false">
         <video
           #screenShareVideo
@@ -459,7 +518,6 @@
           (loadedmetadata)="playScreenShareVideo($event)"
         ></video>
       </app-pip-overlay>
-    }
     }
   }
 </div>

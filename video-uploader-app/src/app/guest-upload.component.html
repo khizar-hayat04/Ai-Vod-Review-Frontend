@@ -8,25 +8,87 @@
 
   <section class="guest-panel">
     <ng-container *ngIf="uploadState !== 'done' && sessionId">
-      <div class="upload-row">
-        <input #fileInput type="file" accept="video/*"
-               (change)="onFileSelected($event)"
-               [disabled]="uploadState === 'uploading'" />
-        <button type="button" class="cta-button" (click)="upload()"
-                [disabled]="!selectedFile || uploadState === 'uploading'">
-          Upload
-        </button>
-      </div>
-
-      <div *ngIf="uploadState === 'uploading'" class="upload-progress-block">
-        <p class="status-label">Uploading &mdash; {{ uploadProgress }}%</p>
-        <div class="progress-track">
-          <div class="progress-fill" [style.width.%]="uploadProgress"></div>
+      <div class="file-pick">
+          <input
+            #fileInput
+            class="file-pick-native"
+            type="file"
+            accept="video/*"
+            (change)="onFileSelected($event)"
+            [disabled]="uploadState === 'uploading'"
+            tabindex="-1"
+            aria-hidden="true"
+          />
+          <div class="file-pick-actions">
+            <button
+              type="button"
+              class="file-pick-btn"
+              (click)="openFilePicker()"
+              [disabled]="uploadState === 'uploading'"
+            >
+              Choose Gameplay File
+            </button>
+            <ng-container *ngIf="uploadState === 'uploading'; else idleActions">
+              <button
+                type="button"
+                class="file-pick-stop"
+                (click)="stopUpload()"
+              >
+                Stop
+              </button>
+              <button
+                type="button"
+                class="file-pick-cancel"
+                (click)="cancelFileSelection()"
+              >
+                Cancel
+              </button>
+            </ng-container>
+            <ng-template #idleActions>
+              <button
+                type="button"
+                class="cta-button"
+                (click)="upload()"
+                [disabled]="!selectedFile"
+              >
+                {{ uploadState === 'paused' ? 'Resume upload' : 'Upload' }}
+              </button>
+              <button
+                *ngIf="selectedFile || uploadState === 'error' || uploadState === 'paused'"
+                type="button"
+                class="file-pick-cancel"
+                (click)="cancelFileSelection()"
+              >
+                Cancel
+              </button>
+            </ng-template>
+          </div>
+          <div
+            *ngIf="uploadState === 'uploading' || uploadState === 'paused'"
+            class="file-pick-progress"
+            aria-live="polite"
+          >
+            <p class="file-pick-progress-label">
+              {{
+                uploadState === 'paused'
+                  ? 'Paused — ' + uploadProgress + '% · Resume to continue'
+                  : 'Uploading — ' + uploadProgress + '%'
+              }}
+            </p>
+            <div class="file-pick-progress-track">
+              <div
+                class="file-pick-progress-fill"
+                [style.width.%]="uploadProgress"
+              ></div>
+            </div>
+          </div>
+          <p
+            class="file-pick-name"
+            [attr.title]="selectedFile ? selectedFile.name : null"
+          >
+            {{ selectedFile ? 'Selected: ' + selectedFile.name : 'No file selected' }}
+          </p>
         </div>
-        <button type="button" class="secondary-button" (click)="cancelUpload()">
-          Cancel
-        </button>
-      </div>
 
       <p *ngIf="uploadState === 'error'" class="error-message">{{ errorMessage }}</p>
     </ng-container>

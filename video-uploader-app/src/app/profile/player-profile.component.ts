@@ -1,4 +1,4 @@
-import { Component, OnInit, ViewChild, computed, inject, signal } from '@angular/core';
+import { Component, Input, OnInit, ViewChild, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import html2canvas from 'html2canvas';
@@ -21,6 +21,9 @@ import { generateProfileQrDataUrl, publicProfileUrl } from './profile-share';
   styleUrl: './player-profile.component.css',
 })
 export class PlayerProfileComponent implements OnInit {
+  /** When true, omit page chrome (header) — used inside workspace shell. */
+  @Input() embedded = false;
+
   @ViewChild(ProfileCardComponent) private readonly card?: ProfileCardComponent;
 
   private readonly auth = inject(AuthService);

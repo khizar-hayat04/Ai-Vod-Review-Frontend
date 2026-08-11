@@ -1,4 +1,4 @@
-:host {
+﻿:host {
   display: block;
   min-height: 100vh;
   background-color: var(--bg-primary);
@@ -28,6 +28,8 @@
   max-width: 460px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
   padding: clamp(2rem, 4vw, 3rem);
 }
 
@@ -59,6 +61,8 @@
   gap: 0.5rem;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
   padding: clamp(2rem, 3vw, 3rem);
   color: var(--text-primary);
   text-align: left;
@@ -66,12 +70,14 @@
   font: inherit;
   min-height: clamp(160px, 18vw, 220px);
   justify-content: flex-end;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
 }
 
 .role-card:hover {
   border-color: var(--border-strong);
   background: var(--bg-surface-alt);
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-soft-hover, 0 12px 36px rgba(0, 0, 0, 0.55));
 }
 
 .role-index {
@@ -117,6 +123,7 @@
 .auth-form textarea {
   background: var(--bg-primary);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control, 12px);
   color: var(--text-primary);
   padding: 0.75rem;
   font-family: var(--font-body);
@@ -163,19 +170,28 @@
 
 .btn-primary,
 .btn-ghost {
-  font-family: var(--font-display);
+  font-family: var(--font-heading);
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
   padding: 0.75rem 1.5rem;
   cursor: pointer;
-  font-size: 0.85rem;
+  font-size: 0.95rem;
+  border-radius: var(--radius-control, 12px);
 }
 
 .btn-primary {
   background: var(--text-primary);
   color: var(--bg-primary);
   border: 1px solid var(--text-primary);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-primary, #dc2626);
+  border-color: var(--accent-primary, #dc2626);
+  color: #fff;
+  transform: translateY(-1px);
 }
 
 .btn-primary:disabled {
@@ -203,25 +219,4 @@
   color: var(--text-primary);
 }
 
-.hud-frame::before,
-.hud-frame::after {
-  content: '';
-  position: absolute;
-  width: 14px;
-  height: 14px;
-  border-color: var(--text-primary);
-  border-style: solid;
-  opacity: 0.7;
-}
 
-.hud-frame::before {
-  top: -1px;
-  left: -1px;
-  border-width: 2px 0 0 2px;
-}
-
-.hud-frame::after {
-  bottom: -1px;
-  right: -1px;
-  border-width: 0 2px 2px 0;
-}

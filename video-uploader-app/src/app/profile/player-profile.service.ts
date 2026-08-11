@@ -7,10 +7,18 @@ import { ValorantStatsService } from '../valorant/valorant-stats.service';
 import { ValorantStatsResponse } from '../valorant/valorant-stats.model';
 import { SessionStatus } from '../sessions/session.model';
 import { API_BASE_URL } from '../api.config';
+import { PlayerAcceptedTeam } from '../teams/team.model';
+import { TeamsService } from '../teams/teams.service';
 
 const WORKSPACE_STATUSES: SessionStatus[] = ['reviewing', 'completed'];
 const TOP_SKILLS_LIMIT = 5;
 const FEATURED_DISPLAY_LIMIT = 3;
+
+export interface ProfileTeamBadge {
+  teamId: string;
+  teamName: string;
+  coachDisplayName: string;
+}
 
 export interface ProfileSkillBadge {
   tag: string;
@@ -37,6 +45,8 @@ export interface PlayerProfileCard {
   topSkills: ProfileSkillBadge[];
   testimonials: ProfileTestimonial[];
   valorant: ValorantStatsResponse | null;
+  /** Accepted team memberships only — omit/empty means no Team section on the card. */
+  teams: ProfileTeamBadge[];
 }
 
 interface SessionAggRow {
@@ -73,6 +83,11 @@ interface PublicProfileApiResponse {
     createdAt: string;
   }>;
   valorant: ValorantStatsResponse | null;
+  teams?: Array<{
+    teamId: string;
+    teamName: string;
+    coachDisplayName: string;
+  }>;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -80,16 +95,19 @@ export class PlayerProfileService {
   private readonly supabase = inject(SupabaseService).client;
   private readonly gameAccounts = inject(GameAccountsService);
   private readonly valorantStats = inject(ValorantStatsService);
+  private readonly teams = inject(TeamsService);
   private readonly http = inject(HttpClient);
 
   async getProfile(playerId: string, displayName: string): Promise<PlayerProfileCard> {
-    const [sessionAgg, topSkills, testimonials, account, valorant] = await Promise.all([
-      this.loadSessionAggregate(playerId),
-      this.loadTopSkills(playerId),
-      this.listTestimonials(playerId),
-      this.gameAccounts.getAccount(playerId, GAME_KEYS.valorant).catch(() => null),
-      this.loadValorant(playerId),
-    ]);
+    const [sessionAgg, topSkills, testimonials, account, valorant, acceptedTeams] =
+      await Promise.all([
+        this.loadSessionAggregate(playerId),
+        this.loadTopSkills(playerId),
+        this.listTestimonials(playerId),
+        this.gameAccounts.getAccount(playerId, GAME_KEYS.valorant).catch(() => null),
+        this.loadValorant(playerId),
+        this.teams.listAcceptedTeams(playerId).catch(() => [] as PlayerAcceptedTeam[]),
+      ]);
 
     return {
       playerId,
@@ -101,6 +119,11 @@ export class PlayerProfileService {
       topSkills,
       testimonials,
       valorant,
+      teams: acceptedTeams.map((t) => ({
+        teamId: t.teamId,
+        teamName: t.teamName,
+        coachDisplayName: t.coachDisplayName,
+      })),
     };
   }
 
@@ -171,6 +194,11 @@ export class PlayerProfileService {
       topSkills: data.topSkills ?? [],
       testimonials,
       valorant: data.valorant ?? null,
+      teams: (data.teams ?? []).map((t) => ({
+        teamId: t.teamId,
+        teamName: t.teamName?.trim() || 'Team',
+        coachDisplayName: t.coachDisplayName?.trim() || 'Coach',
+      })),
     };
   }
 

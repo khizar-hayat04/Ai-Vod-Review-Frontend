@@ -4,32 +4,19 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { AuthService } from '../auth/auth.service';
 import { errorMessage } from '../supabase/supabase-error';
-import { AppHeaderComponent } from '../shared/app-header/app-header.component';
-import { CoachImprovementService } from '../coaches/coach-improvement.service';
-import { CoachImprovementStats } from '../coaches/coach-improvement.model';
-import { ImprovementGraphsComponent } from '../coaches/improvement-graphs.component';
-import { WorkspaceCalendarComponent } from './workspace-calendar.component';
 import { WorkspaceService } from './workspace.service';
 import { WorkspaceStudent } from './workspace.model';
 
 @Component({
   selector: 'app-workspace',
   standalone: true,
-  imports: [
-    CommonModule,
-    FormsModule,
-    RouterLink,
-    WorkspaceCalendarComponent,
-    AppHeaderComponent,
-    ImprovementGraphsComponent,
-  ],
+  imports: [CommonModule, FormsModule, RouterLink],
   templateUrl: './workspace.component.html',
   styleUrl: './workspace.component.css',
 })
 export class WorkspaceComponent implements OnInit {
   private readonly auth = inject(AuthService);
   private readonly workspace = inject(WorkspaceService);
-  private readonly coachImprovement = inject(CoachImprovementService);
 
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
@@ -40,10 +27,6 @@ export class WorkspaceComponent implements OnInit {
   readonly noteSaving = signal<Record<string, boolean>>({});
   readonly noteSaved = signal<Record<string, boolean>>({});
   readonly noteErrors = signal<Record<string, string | null>>({});
-
-  readonly improvement = signal<CoachImprovementStats | null>(null);
-  readonly improvementLoading = signal(false);
-  readonly improvementError = signal<string | null>(null);
 
   ngOnInit(): void {
     void this.load();
@@ -67,28 +50,11 @@ export class WorkspaceComponent implements OnInit {
         drafts[s.playerId] = s.noteBody;
       }
       this.noteDrafts.set(drafts);
-      void this.loadImprovement(coachId);
     } catch (err) {
       console.error('[workspace] load failed', err);
       this.error.set(errorMessage(err, 'Failed to load workspace.'));
     } finally {
       this.loading.set(false);
-    }
-  }
-
-  private async loadImprovement(coachId: string): Promise<void> {
-    this.improvementLoading.set(true);
-    this.improvementError.set(null);
-    try {
-      const stats = await this.coachImprovement.getImprovement(coachId);
-      this.improvement.set(stats);
-    } catch (err) {
-      console.warn('[workspace] improvement load failed', err);
-      this.improvementError.set(
-        errorMessage(err, 'Could not load improvement stats.')
-      );
-    } finally {
-      this.improvementLoading.set(false);
     }
   }
 

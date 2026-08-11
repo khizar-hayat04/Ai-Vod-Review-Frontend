@@ -127,6 +127,8 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   currentTime = 0;
   duration = 0;
   playbackRate = 1;
+  readonly speedOptions = [0.5, 1, 1.5, 2] as const;
+  isSpeedMenuOpen = false;
   isDrawMode = false;
   isFullscreen = false;
   isToolbarOpen = false;
@@ -274,8 +276,12 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     document.addEventListener('fullscreenchange', this.onFullscreenChange);
     // Observe controls bar size to dynamically compute panel bottom offset
     try {
-      this.controlsResizeObserver = new ResizeObserver(() => this.updateControlsHeight());
-      if (this.controlsBarRef && this.controlsBarRef.nativeElement) this.controlsResizeObserver.observe(this.controlsBarRef.nativeElement);
+      this.controlsResizeObserver = new ResizeObserver(() => {
+        this.updateControlsHeight();
+      });
+      if (this.controlsBarRef && this.controlsBarRef.nativeElement) {
+        this.controlsResizeObserver.observe(this.controlsBarRef.nativeElement);
+      }
     } catch (e) {
       // ResizeObserver not supported - fallback to window resize listener
       window.addEventListener('resize', this.updateControlsHeight);
@@ -698,7 +704,15 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     if (stream) {
       el.removeAttribute('src');
       el.srcObject = stream;
-      el.muted = true;
+      // First attach: mute for autoplay policy. Later feed switches keep coach mute choice.
+      if (this.boundMediaStream == null) {
+        el.muted = true;
+        this.isMuted = true;
+      } else {
+        el.muted = this.isMuted;
+      }
+      el.volume = this.volume;
+      el.playbackRate = this.playbackRate;
       el.playsInline = true;
       this.boundMediaStream = stream;
       if (this.liveStreamMode) {
@@ -706,6 +720,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       }
       void el.play().then(() => {
         this.isPlaying = true;
+        el.playbackRate = this.playbackRate;
         this.cdr.markForCheck();
       }).catch(() => {
         /* autoplay may need a gesture; muted usually allows it */
@@ -800,6 +815,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     }
     this.isDrawMode = false;
     this.isToolbarOpen = false;
+    this.isSpeedMenuOpen = false;
     this.cdr.markForCheck();
   }
 
@@ -891,24 +907,58 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     this.seekTo(+(event.target as HTMLInputElement).value);
   }
   setPlaybackRate(rate: number) {
-    if (this.liveStreamMode) return;
-    this.playbackRate = rate;
-    this.videoElRef.nativeElement.playbackRate = rate;
-    this.broadcastSync({ type: 'speed', rate });
+    const next = Number(rate);
+    if (!Number.isFinite(next) || next <= 0) return;
+    this.playbackRate = next;
+    const video = this.videoElRef?.nativeElement;
+    if (video) {
+      video.playbackRate = next;
+    }
+    if (!this.liveStreamMode) {
+      this.broadcastSync({ type: 'speed', rate: next });
+    }
+    this.cdr.markForCheck();
   }
+
+  toggleSpeedMenu(event?: MouseEvent): void {
+    if (event) event.stopPropagation();
+    this.isSpeedMenuOpen = !this.isSpeedMenuOpen;
+    if (this.isSpeedMenuOpen) {
+      this.isFlagMenuOpen = false;
+      this.isToolbarOpen = false;
+      this.isDrawMode = false;
+      this.showZoomPresetMenu = false;
+      this.isZoomMode = false;
+      this.isLoopMenuOpen = false;
+      this.showVolumeSlider = false;
+    }
+    this.cdr.markForCheck();
+  }
+
+  selectPlaybackRate(rate: number, event?: MouseEvent): void {
+    if (event) event.stopPropagation();
+    this.setPlaybackRate(rate);
+    this.isSpeedMenuOpen = false;
+    this.cdr.markForCheck();
+  }
+
   setVolume(value: number) {
-    const video = this.videoElRef.nativeElement;
+    const video = this.videoElRef?.nativeElement;
+    if (!video) return;
     this.volume = Math.max(0, Math.min(1, value));
     video.volume = this.volume;
     this.isMuted = this.volume === 0 || video.muted;
     video.muted = this.volume === 0;
+    this.showVolumeSlider = false;
     this.cdr.markForCheck();
   }
+
   toggleMute(event?: MouseEvent) {
     if (event) event.stopPropagation();
-    const video = this.videoElRef.nativeElement;
-    if (video.muted || this.volume === 0) {
-      this.volume = Math.max(this.volume, 0.25);
+    const video = this.videoElRef?.nativeElement;
+    if (!video) return;
+    if (video.muted || this.isMuted || this.volume === 0) {
+      this.volume = Math.max(this.volume, 1);
       video.volume = this.volume;
       video.muted = false;
       this.isMuted = false;
@@ -916,7 +966,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       video.muted = true;
       this.isMuted = true;
     }
-    this.showVolumeSlider = true;
+    this.showVolumeSlider = false;
     this.cdr.markForCheck();
   }
 
@@ -963,7 +1013,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
 
   toggleVolumeSlider(event?: MouseEvent) {
     if (event) event.stopPropagation();
-    this.showVolumeSlider = !this.showVolumeSlider;
+    this.showVolumeSlider = false;
     this.cdr.markForCheck();
   }
   stepFrame(direction: 1 | -1) {
@@ -1003,6 +1053,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       this.isDrawMode = false;
       this.showZoomPresetMenu = false;
       this.isZoomMode = false;
+      this.isSpeedMenuOpen = false;
     }
     this.cdr.markForCheck();
   }
@@ -1104,6 +1155,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       this.isZoomMode = false;
       this.zoomSelectionActive = false;
       this.zoomSelectionCenter = null;
+      this.isSpeedMenuOpen = false;
       this.videoElRef.nativeElement.pause();
       // Re-sync canvas size so strokes map correctly after layout/zoom changes.
       this.syncCanvasSize();
@@ -1711,11 +1763,12 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       this.zoomSelectionActive = false;
       this.zoomSelectionCenter = null;
       this.isLoopMenuOpen = false;
+      this.isSpeedMenuOpen = false;
     }
     this.cdr.markForCheck();
   }
 
-  /** Create a flag from the Flag popover with the chosen category, then close. */
+  /** Create a flag from the Flag popover; keep the menu open for more flags. */
   addFlagWithCategory(category: FlagCategory, event?: Event) {
     event?.preventDefault();
     event?.stopPropagation();
@@ -1728,7 +1781,6 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     this.selectedCategory = category;
     this.syncAnnotations();
     this.lastAnnotationMessage = `Added flag at ${this.formatTime(newFlag.timestamp)}`;
-    this.isFlagMenuOpen = false;
     this.isFullscreenNotesOpen = this.isFullscreen ? true : this.isFullscreenNotesOpen;
     this.broadcastSync({
       type: 'note_added',
@@ -2004,8 +2056,9 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   @HostListener('document:click', ['$event'])
   closePopoversOnOutsideClick(event: MouseEvent) {
     const target = event.target as HTMLElement | null;
-    if (this.isFlagMenuOpen && !target?.closest('.flag-controls-wrapper')) {
-      this.isFlagMenuOpen = false;
+    // Flag menu stays open until the Flag button is toggled again (not outside click).
+    if (this.isSpeedMenuOpen && !target?.closest('.speed-control-wrapper')) {
+      this.isSpeedMenuOpen = false;
       this.cdr.markForCheck();
     }
     if (this.isShortcutsHelpOpen && !target?.closest('.shortcuts-help')) {
@@ -2067,10 +2120,6 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
         event.preventDefault();
         this.closeShortcutsHelp();
         return;
-      }
-      if (this.isFlagMenuOpen) {
-        this.isFlagMenuOpen = false;
-        this.cdr.markForCheck();
       }
       return;
     }

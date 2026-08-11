@@ -1,4 +1,4 @@
-:host {
+﻿:host {
   display: block;
   min-height: 100vh;
   background-color: var(--bg-primary);
@@ -50,8 +50,11 @@
 .state-panel {
   position: relative;
   max-width: 420px;
+  margin: 4vh auto 0;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
   padding: clamp(1.5rem, 3vw, 2.25rem);
 }
 
@@ -69,33 +72,50 @@
   font-family: var(--font-body);
 }
 
-.btn-primary {
+.btn-primary,
+.btn-secondary {
   display: inline-flex;
-  background: var(--text-primary);
-  color: var(--bg-primary);
+  align-items: center;
+  justify-content: center;
   font-family: var(--font-heading);
   font-weight: 600;
   padding: 0.7rem 1.2rem;
   text-decoration: none;
+  border-radius: var(--radius-control, 12px);
+  cursor: pointer;
 }
 
-.status-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 20;
+.btn-primary {
+  background: var(--text-primary);
+  color: var(--bg-primary);
+  border: 1px solid var(--text-primary);
+}
+
+.btn-secondary {
+  background: transparent;
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+}
+
+.btn-secondary:hover {
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.4));
+}
+
+.waiting-stage {
   display: grid;
   place-items: center;
-  padding: 1.5rem;
-  background: rgba(2, 7, 15, 0.55);
-  pointer-events: auto;
+  min-height: min(62vh, 520px);
+  padding: 1.5rem 0 2rem;
 }
 
 .overlay-card {
   position: relative;
-  max-width: 420px;
+  max-width: 440px;
   width: 100%;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
   padding: clamp(1.5rem, 3vw, 2.25rem);
   text-align: center;
 }
@@ -110,9 +130,17 @@
 }
 
 .overlay-desc {
-  margin: 0;
+  margin: 0 0 1.25rem;
   font-family: var(--font-body);
   color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.waiting-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  justify-content: center;
 }
 
 .pulse-dot {
@@ -134,28 +162,4 @@
     opacity: 1;
     transform: scale(1.15);
   }
-}
-
-.hud-frame::before,
-.hud-frame::after {
-  content: '';
-  position: absolute;
-  width: 14px;
-  height: 14px;
-  border-color: var(--text-primary);
-  border-style: solid;
-  opacity: 0.7;
-  pointer-events: none;
-}
-
-.hud-frame::before {
-  top: -1px;
-  left: -1px;
-  border-width: 2px 0 0 2px;
-}
-
-.hud-frame::after {
-  bottom: -1px;
-  right: -1px;
-  border-width: 0 2px 2px 0;
 }

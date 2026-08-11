@@ -1,0 +1,142 @@
+﻿.section-label {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin: 0 0 0.5rem;
+}
+
+.empty-desc {
+  color: var(--text-secondary);
+  font-family: var(--font-body);
+  max-width: 60ch;
+  margin: 0.75rem 0 1.5rem;
+}
+
+.status-line {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-size: 0.8rem;
+}
+
+.summary-panel,
+.graphs-panel,
+.roster-panel,
+.empty-panel {
+  position: relative;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
+  padding: clamp(1.15rem, 2.5vw, 1.6rem);
+  margin-bottom: 1.25rem;
+}
+
+.headline {
+  margin: 0 0 0.35rem;
+  font-family: var(--font-heading);
+  font-weight: 700;
+  font-size: 1.2rem;
+  text-transform: uppercase;
+}
+
+.meta {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.roster-table {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-top: 0.75rem;
+}
+
+.roster-head,
+.roster-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1.4fr) 1fr 1fr 4.5rem;
+  gap: 0.65rem;
+  align-items: center;
+}
+
+.roster-head {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  padding: 0 0.35rem 0.35rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.roster-row {
+  padding: 0.55rem 0.35rem;
+  border: 1px solid var(--border-subtle);
+  background: rgba(0, 0, 0, 0.22);
+  font-family: var(--font-body);
+  font-size: 0.9rem;
+}
+
+.name-cell a {
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.name-cell a:hover {
+  text-decoration: underline;
+}
+
+.delta-cell {
+  font-family: var(--font-mono);
+  font-weight: 700;
+}
+
+.roster-row.is-up .delta-cell {
+  color: #b8f0c8;
+}
+
+.roster-row.is-down .delta-cell {
+  color: #ffb4b4;
+}
+
+.cta-button {
+  display: inline-block;
+  background: var(--text-primary);
+  color: var(--bg-primary);
+  border: none;
+  font-family: var(--font-heading);
+  font-weight: 600;
+  padding: 0.55rem 0.95rem;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.empty-title {
+  font-family: var(--font-heading);
+  font-weight: 700;
+  font-size: 1.25rem;
+  margin: 0 0 0.5rem;
+}
+
+
+
+@media (max-width: 640px) {
+  .roster-head,
+  .roster-row {
+    grid-template-columns: 1fr 1fr;
+  }
+  .roster-head span:nth-child(3),
+  .roster-head span:nth-child(4),
+  .roster-row span:nth-child(3),
+  .roster-row span:nth-child(4) {
+    display: none;
+  }
+}

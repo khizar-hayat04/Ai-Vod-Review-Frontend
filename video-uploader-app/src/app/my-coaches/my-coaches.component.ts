@@ -1,8 +1,11 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, Input, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { AuthService } from '../auth/auth.service';
 import { AppHeaderComponent } from '../shared/app-header/app-header.component';
+import { errorMessage } from '../supabase/supabase-error';
+import { SessionsService } from '../sessions/sessions.service';
+import { TeamReviewSessionInvite } from '../sessions/session.model';
 import { WorkspaceService } from '../workspace/workspace.service';
 import { WorkspaceCoach, WorkspaceResumeSession } from '../workspace/workspace.model';
 
@@ -21,14 +24,22 @@ interface DismissedResume {
   styleUrl: './my-coaches.component.css',
 })
 export class MyCoachesComponent implements OnInit {
+  /** When true, omit page chrome — used inside workspace shell. */
+  @Input() embedded = true;
+
   private readonly auth = inject(AuthService);
   private readonly workspace = inject(WorkspaceService);
+  private readonly sessions = inject(SessionsService);
+  private readonly router = inject(Router);
 
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
   readonly coaches = signal<WorkspaceCoach[]>([]);
   /** Null when the player has no reviewable history — the section is then omitted. */
   readonly resumeSession = signal<WorkspaceResumeSession | null>(null);
+
+  readonly sessionInvite = signal<TeamReviewSessionInvite | null>(null);
+  readonly sessionInviteBusy = signal(false);
 
   ngOnInit(): void {
     void this.load();
@@ -54,11 +65,39 @@ export class MyCoachesComponent implements OnInit {
       this.resumeSession.set(
         latest && latest.sessionId !== dismissedId ? latest : null
       );
+      void this.loadSessionInvites(playerId);
     } catch (err) {
       console.error('[my-coaches] load failed', err);
       this.error.set(err instanceof Error ? err.message : 'Failed to load coaches.');
     } finally {
       this.loading.set(false);
+    }
+  }
+
+  private async loadSessionInvites(playerId: string): Promise<void> {
+    try {
+      const sessionInvites =
+        await this.sessions.listPendingTeamReviewSessionInvites(playerId);
+      this.sessionInvite.set(sessionInvites[0] ?? null);
+    } catch (err) {
+      console.warn('[my-coaches] session invites load failed', err);
+    }
+  }
+
+  async joinSessionInvite(): Promise<void> {
+    const invite = this.sessionInvite();
+    const playerId = this.auth.user()?.id;
+    if (!invite || !playerId || this.sessionInviteBusy()) return;
+    this.sessionInviteBusy.set(true);
+    try {
+      await this.sessions.joinTeamReviewParticipant(invite.sessionId, playerId);
+      this.sessionInvite.set(null);
+      await this.router.navigate(['/session', invite.sessionId, 'watch']);
+    } catch (err) {
+      console.warn('[my-coaches] session invite join failed', err);
+      this.error.set(errorMessage(err, 'Could not join this session.'));
+    } finally {
+      this.sessionInviteBusy.set(false);
     }
   }
 

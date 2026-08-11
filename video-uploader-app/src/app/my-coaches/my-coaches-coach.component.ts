@@ -4,8 +4,8 @@ import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { AuthService } from '../auth/auth.service';
 import { SessionsService } from '../sessions/sessions.service';
-import { AppHeaderComponent } from '../shared/app-header/app-header.component';
 import { errorMessage } from '../supabase/supabase-error';
+import { WatchLaterService } from '../watch-later/watch-later.service';
 import { WorkspaceService } from '../workspace/workspace.service';
 import {
   MistakeClusterGroup,
@@ -58,7 +58,7 @@ const CHART = {
 @Component({
   selector: 'app-my-coaches-coach',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, AppHeaderComponent],
+  imports: [CommonModule, FormsModule, RouterLink],
   templateUrl: './my-coaches-coach.component.html',
   styleUrl: './my-coaches-coach.component.css',
 })
@@ -67,12 +67,15 @@ export class MyCoachesCoachComponent implements OnInit {
   private readonly auth = inject(AuthService);
   private readonly workspace = inject(WorkspaceService);
   private readonly sessions = inject(SessionsService);
+  private readonly watchLater = inject(WatchLaterService);
 
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
   readonly detail = signal<WorkspaceCoachDetail | null>(null);
   readonly expandedSessionId = signal<string | null>(null);
   readonly deletingSessionId = signal<string | null>(null);
+  readonly watchLaterBusyId = signal<string | null>(null);
+  readonly watchLaterSavedIds = signal<ReadonlySet<string>>(new Set());
   /** Sessions list sort — date newest-first by default. */
   readonly sessionSort = signal<SessionSortKey>('date');
 
@@ -202,6 +205,7 @@ export class MyCoachesCoachComponent implements OnInit {
         void this.loadTopMistakes(detail);
         void this.loadGoodPlays(detail);
         void this.loadPlayerNote(playerId, coachId);
+        void this.loadWatchLaterIds(playerId);
       }
     } catch (err) {
       console.error('[my-coaches] coach detail failed', err);
@@ -228,6 +232,52 @@ export class MyCoachesCoachComponent implements OnInit {
       window.alert(err instanceof Error ? err.message : 'Could not remove session.');
     } finally {
       this.deletingSessionId.set(null);
+    }
+  }
+
+  isWatchLaterSaved(sessionId: string): boolean {
+    return this.watchLaterSavedIds().has(sessionId);
+  }
+
+  async toggleWatchLater(session: WorkspaceStudentSession, event: Event): Promise<void> {
+    event.preventDefault();
+    event.stopPropagation();
+    const playerId = this.auth.user()?.id;
+    if (!playerId || this.watchLaterBusyId()) return;
+
+    const sessionId = session.sessionId;
+    const currentlySaved = this.isWatchLaterSaved(sessionId);
+    this.watchLaterBusyId.set(sessionId);
+    this.watchLaterSavedIds.update((prev) => {
+      const next = new Set(prev);
+      if (currentlySaved) next.delete(sessionId);
+      else next.add(sessionId);
+      return next;
+    });
+    try {
+      if (currentlySaved) {
+        await this.watchLater.remove(playerId, sessionId);
+      } else {
+        await this.watchLater.add(playerId, sessionId);
+      }
+    } catch (err) {
+      console.error('[my-coaches] watch later toggle failed', err);
+      this.watchLaterSavedIds.update((prev) => {
+        const next = new Set(prev);
+        if (currentlySaved) next.add(sessionId);
+        else next.delete(sessionId);
+        return next;
+      });
+    } finally {
+      this.watchLaterBusyId.set(null);
+    }
+  }
+
+  private async loadWatchLaterIds(playerId: string): Promise<void> {
+    try {
+      this.watchLaterSavedIds.set(await this.watchLater.listSavedSessionIds(playerId));
+    } catch (err) {
+      console.warn('[my-coaches] load watch later failed', err);
     }
   }
 

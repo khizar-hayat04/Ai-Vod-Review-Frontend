@@ -1,24 +1,46 @@
-:host {
+﻿:host {
   display: block;
-  min-height: 100vh;
-  background: linear-gradient(rgba(9, 12, 20, 0.72), rgba(9, 12, 20, 0.72)),
-    url('/landing-bg-host.jpg') no-repeat center center fixed;
-  background-size: cover;
   color: var(--text-primary);
 }
 
 .workspace-shell {
   width: 100%;
+}
+
+.workspace-shell:not(.is-embedded) {
+  min-height: 100vh;
   padding: var(--page-shell-padding);
+  background: var(--bg-primary);
+}
+
+.page-hero {
+  margin-bottom: 0.35rem;
 }
 
 .eyebrow {
   font-family: var(--font-mono);
   color: var(--text-secondary);
-  font-size: 0.8rem;
+  font-size: 0.72rem;
   text-transform: uppercase;
+  letter-spacing: 0.1em;
+  margin: 0 0 0.4rem;
+}
+
+.panel-heading {
+  margin: 0 0 0.85rem;
+}
+
+.panel-heading .panel-eyebrow {
+  margin: 0 0 0.3rem;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
   letter-spacing: 0.08em;
-  margin: 0 0 0.5rem;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.panel-heading .panel-title {
+  margin: 0;
 }
 
 .page-hero h1 {
@@ -48,6 +70,8 @@
   position: relative;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
   padding: clamp(1.25rem, 2.5vw, 1.75rem);
   max-width: 480px;
 }
@@ -87,7 +111,6 @@
   align-items: center;
   gap: 0.65rem;
   margin: -0.5rem 0 1.25rem;
-  max-width: 1100px;
 }
 
 .action-btn {
@@ -134,13 +157,14 @@
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
   gap: 1.25rem;
   align-items: start;
-  max-width: 1100px;
 }
 
 .manage-panel {
   position: relative;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
   padding: clamp(1.25rem, 2.5vw, 1.75rem);
   animation: card-enter 0.55s ease-out 0.08s both;
 }
@@ -245,29 +269,7 @@
   color: var(--text-primary);
 }
 
-.hud-frame::before,
-.hud-frame::after {
-  content: '';
-  position: absolute;
-  width: 12px;
-  height: 12px;
-  border-color: var(--text-primary);
-  border-style: solid;
-  pointer-events: none;
-  z-index: 2;
-}
 
-.hud-frame::before {
-  top: -1px;
-  left: -1px;
-  border-width: 2px 0 0 2px;
-}
-
-.hud-frame::after {
-  bottom: -1px;
-  right: -1px;
-  border-width: 0 2px 2px 0;
-}
 
 @keyframes card-enter {
   from {
