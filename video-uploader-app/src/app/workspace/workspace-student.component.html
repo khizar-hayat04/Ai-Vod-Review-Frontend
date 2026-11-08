@@ -273,5 +273,50 @@
         }
       </div>
     </div>
+
+    <section class="panel hud-frame trend-panel">
+      <div class="panel-heading">
+        <p class="panel-eyebrow">Progress</p>
+        <p class="panel-title">Mistake Trend</p>
+      </div>
+      @if (trend(); as chart) {
+        <svg
+          class="trend-chart"
+          [attr.viewBox]="'0 0 ' + chart.width + ' ' + chart.height"
+          role="img"
+          aria-label="Mistakes flagged in the latest 10 sessions"
+        >
+          @for (line of chart.gridLines; track line.label) {
+            <line
+              class="trend-grid"
+              [attr.x1]="chart.axisX"
+              [attr.x2]="chart.width - 16"
+              [attr.y1]="line.y"
+              [attr.y2]="line.y"
+            />
+            <text class="trend-tick" [attr.x]="chart.axisX - 10" [attr.y]="line.y + 4">
+              {{ line.label }}
+            </text>
+          }
+
+          <path class="trend-area" [attr.d]="chart.areaPath" />
+          <path class="trend-line" [attr.d]="chart.linePath" />
+
+          @for (point of chart.points; track $index) {
+            <circle class="trend-dot" [attr.cx]="point.x" [attr.cy]="point.y" r="4">
+              <title>{{ point.tooltip }}</title>
+            </circle>
+            @if (point.showAxisLabel) {
+              <text class="trend-axis-label" [attr.x]="point.x" [attr.y]="chart.labelY">
+                {{ point.axisLabel }}
+              </text>
+            }
+          }
+        </svg>
+        <p class="panel-desc trend-caption">Latest 10 sessions · mistakes flagged, oldest to newest.</p>
+      } @else {
+        <p class="panel-desc">Not enough sessions yet to show a trend.</p>
+      }
+    </section>
   }
 </div>

@@ -7,12 +7,14 @@
 
 alter table public.sessions drop constraint if exists sessions_session_type_check;
 alter table public.sessions add constraint sessions_session_type_check
-  check (session_type in ('live', 'solo_recording', 'stream_review', 'team_review'));
+  check (session_type in ('live', 'solo_recording', 'stream_review', 'team_review', 'live_watch'));
 
 create table if not exists public.session_participants (
   session_id uuid not null references public.sessions(id) on delete cascade,
   player_id uuid not null references public.profiles(id) on delete cascade,
   joined_at timestamptz not null default now(),
+  can_stream boolean not null default false,
+  can_draw boolean not null default false,
   primary key (session_id, player_id)
 );
 

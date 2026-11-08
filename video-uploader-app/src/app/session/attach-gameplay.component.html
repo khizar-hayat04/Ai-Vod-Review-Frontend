@@ -1,0 +1,96 @@
+@if (loading()) {
+  <p class="status-line">Opening gameplay attachment…</p>
+} @else if (error() && !session()) {
+  <section class="panel">
+    <p class="empty-title">Couldn’t attach gameplay</p>
+    <p class="empty-desc">{{ error() }}</p>
+    <a routerLink="/workspace/teams" class="ghost-btn">Back to Teams</a>
+  </section>
+} @else if (session()) {
+  <header class="page-header">
+    <div>
+      <p class="eyebrow">Live Watch · Gameplay</p>
+      <h1>Attach Gameplay</h1>
+      <p class="page-desc">Upload a match recording or load an embeddable YouTube video.</p>
+    </div>
+    <a class="ghost-btn" [routerLink]="['/workspace/teams', session()?.team_id, 'analysis']">Back to Team Analysis</a>
+  </header>
+
+  <section class="panel upload-panel">
+    <div class="source-tabs" role="tablist" aria-label="Gameplay source">
+      <button type="button" class="source-tab" [class.is-active]="sourceMode() === 'file'" [attr.aria-selected]="sourceMode() === 'file'" (click)="selectMode('file')">
+        <span class="tab-icon" aria-hidden="true">↑</span> Upload File
+      </button>
+      <button type="button" class="source-tab" [class.is-active]="sourceMode() === 'youtube'" [attr.aria-selected]="sourceMode() === 'youtube'" (click)="selectMode('youtube')">
+        <span class="tab-icon is-youtube" aria-hidden="true">▶</span> YouTube Link
+      </button>
+    </div>
+    @if (sourceMode() === 'file') {
+      <input #fileInput class="file-input" type="file" accept="video/*" (change)="onFileSelected($event)" />
+      <div class="drop-zone" [class.is-dragging]="draggingFile()" [class.has-file]="selectedFile()" (dragover)="onDragOver($event)" (dragleave)="onDragLeave($event)" (drop)="onFileDrop($event)">
+        @if (selectedFile(); as file) {
+          <span class="drop-icon is-success" aria-hidden="true">✓</span>
+          <strong>File Chosen</strong>
+          <p class="file-name" [attr.title]="file.name">{{ file.name }}</p>
+          <div class="chosen-actions">
+            <button type="button" class="cta-button" (click)="upload()" [disabled]="uploading()">{{ uploading() ? 'Uploading ' + progress() + '%' : 'Upload' }}</button>
+            <button type="button" class="clear-file-btn" (click)="clearSelectedFile()" [disabled]="uploading()" aria-label="Clear selected file" title="Clear selected file">×</button>
+          </div>
+        } @else {
+          <span class="drop-icon" aria-hidden="true">↑</span>
+          <strong>Drag a recording here</strong>
+          <span class="drop-or">or</span>
+          <button type="button" class="file-btn" (click)="openPicker()" [disabled]="uploading()">Browse files</button>
+        }
+        @if (uploading()) { <progress class="progress" [value]="progress()" max="100"></progress> }
+      </div>
+    } @else {
+      <div class="youtube-panel">
+        <div class="youtube-input-row">
+          <span class="youtube-icon" aria-hidden="true">▶</span>
+          <input class="youtube-input" type="url" placeholder="youtube.com/watch?v=..." [ngModel]="youtubeUrl()" (ngModelChange)="youtubeUrl.set($event)" />
+          <button type="button" class="cta-button" [disabled]="loadingYouTube()" (click)="loadYouTube()">{{ loadingYouTube() ? 'Loading…' : 'Load' }}</button>
+        </div>
+        <div #youtubePreview class="youtube-preview" [class.is-hidden]="!youtubeVideoId()"></div>
+      </div>
+    }
+  </section>
+
+  @if ((videoUrl() || youtubeVideoId()) && !optionsOpen()) {
+    <section class="panel preview-panel">
+      <p class="eyebrow">Gameplay ready</p>
+      <h2>{{ youtubeVideoId() ? 'Review the YouTube match' : 'Review the uploaded match' }}</h2>
+      @if (videoUrl()) { <video #videoEl crossorigin="anonymous" class="preview-video" controls [src]="videoUrl()"></video> }
+      @if (youtubeVideoId()) { <p class="page-desc">YouTube video loaded and ready to attach.</p> }
+      <button type="button" class="cta-button" [disabled]="saving()" (click)="confirm()">
+        {{ saving() ? 'Saving…' : 'Confirm & Attach' }}
+      </button>
+    </section>
+  }
+
+  @if (optionsOpen()) {
+    <section class="panel options-panel">
+      <p class="eyebrow">Team Review ready</p>
+      <h2>Gameplay attached</h2>
+      <p class="page-desc">This session is now available as a collaborative Team Review.</p>
+      <div class="option-actions">
+        <button type="button" class="cta-button" [disabled]="notifying() || notified()" (click)="notifyTeam()">
+          {{ notifying() ? 'Notifying…' : notified() ? 'Team Notified' : 'Notify the Team' }}
+        </button>
+        <button type="button" class="ghost-btn" (click)="copySessionLink()">
+          {{ copied() ? 'Link Copied' : 'Copy Session Link' }}
+        </button>
+        <button type="button" class="ghost-btn" (click)="proceedToReview()">Proceed to Review</button>
+      </div>
+      <p class="option-note">Players can join from the notification or the copied session link.</p>
+      <button type="button" class="text-btn" (click)="returnToAnalysis()">Back to Team Analysis</button>
+    </section>
+  }
+
+  @if (error(); as uploadError) {
+    <p class="error-line">{{ uploadError }}</p>
+  }
+  @if (actionError(); as actionError) {
+    <p class="error-line">{{ actionError }}</p>
+  }
+}

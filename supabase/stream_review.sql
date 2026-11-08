@@ -3,7 +3,7 @@
 
 alter table public.sessions drop constraint if exists sessions_session_type_check;
 alter table public.sessions add constraint sessions_session_type_check
-  check (session_type in ('live', 'solo_recording', 'stream_review', 'team_review'));
+  check (session_type in ('live', 'solo_recording', 'stream_review', 'team_review', 'live_watch'));
 
 drop policy if exists "sessions_select_unclaimed_stream_review" on public.sessions;
 create policy "sessions_select_unclaimed_stream_review"

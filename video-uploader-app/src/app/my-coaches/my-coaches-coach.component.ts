@@ -1,10 +1,8 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { AuthService } from '../auth/auth.service';
 import { SessionsService } from '../sessions/sessions.service';
-import { errorMessage } from '../supabase/supabase-error';
 import { WatchLaterService } from '../watch-later/watch-later.service';
 import { WorkspaceService } from '../workspace/workspace.service';
 import {
@@ -55,10 +53,12 @@ const CHART = {
   padBottom: 34,
 } as const;
 
+const TREND_SESSION_LIMIT = 10;
+
 @Component({
   selector: 'app-my-coaches-coach',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink],
+  imports: [CommonModule, RouterLink],
   templateUrl: './my-coaches-coach.component.html',
   styleUrl: './my-coaches-coach.component.css',
 })
@@ -106,12 +106,16 @@ export class MyCoachesCoachComponent implements OnInit {
   readonly goodPlaysError = signal<string | null>(null);
   readonly expandedGoodPlayIndex = signal<number | null>(null);
 
-  /** Mistakes per session, oldest → newest. Null with fewer than 2 sessions. */
+  /** Mistakes per session, oldest → newest. Latest 10 sessions only. */
   readonly trend = computed<MistakeTrend | null>(() => {
     const detail = this.detail();
     if (!detail || detail.sessions.length < 2) return null;
 
-    const ordered = [...detail.sessions].sort((a, b) => a.sessionNumber - b.sessionNumber);
+    const ordered = [...detail.sessions]
+      .sort((a, b) => a.sessionNumber - b.sessionNumber)
+      .slice(-TREND_SESSION_LIMIT);
+    if (ordered.length < 2) return null;
+
     const counts = ordered.map((s) => s.mistakes.length);
     const max = Math.max(1, ...counts);
 
@@ -164,14 +168,6 @@ export class MyCoachesCoachComponent implements OnInit {
     };
   });
 
-  /** Player-only reflections about this coach — never shown in coach views. */
-  readonly notesOpen = signal(false);
-  readonly noteDraft = signal('');
-  readonly noteSaving = signal(false);
-  readonly noteSaved = signal(false);
-  readonly noteError = signal<string | null>(null);
-  private savedNote = '';
-
   ngOnInit(): void {
     void this.load();
   }
@@ -186,8 +182,6 @@ export class MyCoachesCoachComponent implements OnInit {
     this.topMistakesError.set(null);
     this.goodPlays.set([]);
     this.goodPlaysError.set(null);
-    this.noteError.set(null);
-    this.noteSaved.set(false);
     const playerId = this.auth.user()?.id;
     const coachId = this.route.snapshot.paramMap.get('coachId');
     if (!playerId || !coachId) {
@@ -204,7 +198,6 @@ export class MyCoachesCoachComponent implements OnInit {
         this.detail.set(detail);
         void this.loadTopMistakes(detail);
         void this.loadGoodPlays(detail);
-        void this.loadPlayerNote(playerId, coachId);
         void this.loadWatchLaterIds(playerId);
       }
     } catch (err) {
@@ -328,53 +321,6 @@ export class MyCoachesCoachComponent implements OnInit {
       this.goodPlays.set([]);
     } finally {
       this.goodPlaysLoading.set(false);
-    }
-  }
-
-  private async loadPlayerNote(playerId: string, coachId: string): Promise<void> {
-    try {
-      const notes = await this.workspace.getPlayerNote(playerId, coachId);
-      this.savedNote = notes;
-      this.noteDraft.set(notes);
-    } catch (err) {
-      console.error('[my-coaches] load personal notes failed', err);
-      this.noteError.set(errorMessage(err, 'Could not load your notes.'));
-    }
-  }
-
-  toggleNotes(): void {
-    this.notesOpen.update((open) => !open);
-  }
-
-  onNoteDraft(value: string): void {
-    this.noteDraft.set(value);
-    this.noteSaved.set(false);
-  }
-
-  async savePlayerNote(event?: Event): Promise<void> {
-    event?.preventDefault();
-    event?.stopPropagation();
-    if (this.noteSaving()) return;
-
-    const playerId = this.auth.user()?.id;
-    const coachId = this.route.snapshot.paramMap.get('coachId');
-    if (!playerId || !coachId) return;
-
-    const body = this.noteDraft();
-    // Blur fires on every focus change; skip the write when nothing changed.
-    if (body.trim() === this.savedNote.trim()) return;
-
-    this.noteSaving.set(true);
-    this.noteError.set(null);
-    try {
-      await this.workspace.savePlayerNote(playerId, coachId, body);
-      this.savedNote = body.trim();
-      this.noteSaved.set(true);
-    } catch (err) {
-      console.error('[my-coaches] save personal notes failed', err);
-      this.noteError.set(errorMessage(err, 'Save failed'));
-    } finally {
-      this.noteSaving.set(false);
     }
   }
 

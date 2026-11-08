@@ -42,6 +42,7 @@ export class ResumableUploadService {
     sessionId: string;
     file: File;
     onProgress?: (percent: number) => void;
+    authorizationToken?: string;
   }): ResumableUploadSession {
     return new ResumableUploadSession(this.http, args);
   }
@@ -52,6 +53,7 @@ export class ResumableUploadSession {
   private readonly apiBaseUrl: string;
   private readonly sessionId: string;
   private readonly onProgress?: (percent: number) => void;
+  private readonly authorizationToken?: string;
 
   private uploadId: string | null = null;
   private chunkSize = 2 * 1024 * 1024;
@@ -74,12 +76,20 @@ export class ResumableUploadSession {
       sessionId: string;
       file: File;
       onProgress?: (percent: number) => void;
+      authorizationToken?: string;
     }
   ) {
     this.apiBaseUrl = args.apiBaseUrl.replace(/\/$/, '');
     this.sessionId = args.sessionId;
     this.file = args.file;
     this.onProgress = args.onProgress;
+    this.authorizationToken = args.authorizationToken;
+  }
+
+  private get requestOptions(): { headers?: Record<string, string> } {
+    return this.authorizationToken
+      ? { headers: { Authorization: `Bearer ${this.authorizationToken}` } }
+      : {};
   }
 
   /** Start or resume after Stop. */
@@ -198,7 +208,8 @@ export class ResumableUploadSession {
           filename: this.file.name,
           size: this.file.size,
           content_type: this.file.type || 'application/octet-stream',
-        }
+        },
+        this.requestOptions
       )
     );
     this.uploadId = body.upload_id;
@@ -236,6 +247,7 @@ export class ResumableUploadSession {
             'Content-Type': 'application/octet-stream',
             'X-Upload-Id': this.uploadId!,
             'X-Chunk-Index': String(chunkIndex),
+            ...(this.requestOptions.headers ?? {}),
           },
           reportProgress: true,
           observe: 'events',
@@ -289,7 +301,8 @@ export class ResumableUploadSession {
     return firstValueFrom(
       this.http.post<ResumableUploadResult>(
         `${this.apiBaseUrl}/sessions/${this.sessionId}/upload/complete`,
-        { upload_id: this.uploadId }
+        { upload_id: this.uploadId },
+        this.requestOptions
       )
     );
   }

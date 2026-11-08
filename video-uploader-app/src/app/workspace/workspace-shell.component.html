@@ -1,6 +1,6 @@
 <div class="workspace-shell">
   <div class="workspace-top">
-    <app-header [showSearch]="true" [showUserName]="false" />
+    <app-header [isWorkspace]="true" [showUserName]="false" />
   </div>
 
   <div class="workspace-frame">
@@ -17,6 +17,12 @@
             >
               <span class="sidebar-icon" aria-hidden="true">
                 @switch (item.icon) {
+                  @case ('sessions') {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                      <rect x="4" y="4" width="16" height="16" rx="1" />
+                      <path d="M8 9h8M8 13h5" stroke-linecap="round" />
+                    </svg>
+                  }
                   @case ('users') {
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
                       <path
@@ -100,6 +106,14 @@
                 }
               </span>
               <span class="sidebar-label">{{ item.label }}</span>
+              @if (item.icon === 'sessions' && readySessionCount() > 0) {
+                <span
+                  class="sidebar-badge"
+                  [attr.aria-label]="readySessionCount() + ' ready sessions'"
+                >
+                  {{ readySessionCount() > 99 ? '99+' : readySessionCount() }}
+                </span>
+              }
             </a>
           }
         </nav>

@@ -6,6 +6,7 @@ import {
   ReviewSession,
   SessionStatus,
   SessionType,
+  SoloReviewState,
   TEAM_REVIEW_MAX_PLAYERS,
   TeamReviewSessionInvite,
 } from './session.model';
@@ -47,12 +48,19 @@ export class SessionsService {
   async createSession(
     coachId: string,
     sessionType: SessionType = 'live',
-    options?: { status?: SessionStatus; teamId?: string | null }
+    options?: {
+      status?: SessionStatus;
+      teamId?: string | null;
+      startOffsetSeconds?: number;
+      studentUploadRequested?: boolean;
+    }
   ): Promise<ReviewSession> {
     // Direct-join modes default to live; team Path A passes status: 'uploading'.
     const status: SessionStatus =
       options?.status ??
-      (sessionType === 'stream_review' || sessionType === 'team_review'
+      (sessionType === 'stream_review' ||
+      sessionType === 'team_review' ||
+      sessionType === 'live_watch'
         ? 'live'
         : 'uploading');
 
@@ -62,9 +70,15 @@ export class SessionsService {
       session_type: sessionType,
       player_id: null,
     };
+    if (sessionType === 'solo_recording') {
+      payload['student_upload_requested'] = options?.studentUploadRequested ?? false;
+    }
     // Only send team_id when set — avoids failing on DBs that lack the column yet.
     if (options?.teamId) {
       payload['team_id'] = options.teamId;
+    }
+    if (options?.startOffsetSeconds != null) {
+      payload['start_offset_seconds'] = Number(options.startOffsetSeconds.toFixed(3));
     }
 
     const { data, error } = await this.supabase
@@ -82,7 +96,10 @@ export class SessionsService {
    * Writes session_invites + a team_review_started bell notification each.
    * No-op when the session has no team_id (ad-hoc / link flow).
    */
-  async sendTeamReviewSessionInvites(sessionId: string): Promise<number> {
+  async sendTeamReviewSessionInvites(
+    sessionId: string,
+    options?: { liveWatchUpload?: boolean }
+  ): Promise<number> {
     const session = await this.getSession(sessionId);
     if (!session || session.session_type !== 'team_review' || !session.team_id) {
       return 0;
@@ -116,8 +133,27 @@ export class SessionsService {
         player_id: playerId,
         status: 'pending',
       });
-      if (!error || error.code === '23505') {
+      if (!error) {
         invited += 1;
+        continue;
+      }
+      if (error.code === '23505') {
+        // Existing row (e.g. previously kicked/dismissed) — reopen invite.
+        const { error: updateError } = await this.supabase
+          .from('session_invites')
+          .update({
+            status: 'pending',
+            invited_at: new Date().toISOString(),
+            responded_at: null,
+          })
+          .eq('session_id', sessionId)
+          .eq('player_id', playerId);
+        if (!updateError) {
+          invited += 1;
+          continue;
+        }
+        inviteErrors.push(updateError.message || String(updateError.code || updateError));
+        console.warn('[sessions] session_invite reopen failed', playerId, updateError);
         continue;
       }
       inviteErrors.push(error.message || String(error.code || error));
@@ -155,6 +191,7 @@ export class SessionsService {
           team_id: session.team_id,
           team_name: teamName,
           coach_name: coachName,
+          ...(options?.liveWatchUpload ? { live_watch_upload: true } : {}),
         });
         notified += 1;
       } catch (err) {
@@ -173,6 +210,23 @@ export class SessionsService {
     }
 
     return playerIds.length;
+  }
+
+  async transitionLiveWatchToTeamReview(sessionId: string): Promise<ReviewSession> {
+    const { data, error } = await this.supabase
+      .from('sessions')
+      .update({
+        session_type: 'team_review' satisfies SessionType,
+        status: 'live' satisfies SessionStatus,
+      })
+      .eq('id', sessionId)
+      .eq('session_type', 'live_watch')
+      .eq('status', 'reviewing')
+      .select('*')
+      .single();
+
+    if (error) throw error;
+    return data as ReviewSession;
   }
 
   async listPendingTeamReviewSessionInvites(
@@ -256,6 +310,19 @@ export class SessionsService {
     console.log('[team-review] participant lookup:', alreadyIn, lookupError);
 
     if (lookupError) throw lookupError;
+
+    const { data: inviteRow } = await this.supabase
+      .from('session_invites')
+      .select('status')
+      .eq('session_id', sessionId)
+      .eq('player_id', playerId)
+      .maybeSingle();
+    if ((inviteRow as { status?: string } | null)?.status === 'dismissed') {
+      throw new Error(
+        'You were removed from this session. Ask the coach to invite you again.'
+      );
+    }
+
     if (alreadyIn) {
       await this.markSessionInviteJoined(sessionId, playerId);
       return existing;
@@ -309,6 +376,93 @@ export class SessionsService {
       return 0;
     }
     return count ?? 0;
+  }
+
+  async listTeamReviewPermissions(
+    sessionId: string
+  ): Promise<Record<string, { canStream: boolean; canDraw: boolean }>> {
+    const { data, error } = await this.supabase
+      .from('session_participants')
+      .select('player_id, can_stream, can_draw')
+      .eq('session_id', sessionId);
+    if (error) throw error;
+    const out: Record<string, { canStream: boolean; canDraw: boolean }> = {};
+    for (const row of data ?? []) {
+      out[row.player_id as string] = {
+        canStream: !!(row as { can_stream?: boolean }).can_stream,
+        canDraw: !!(row as { can_draw?: boolean }).can_draw,
+      };
+    }
+    return out;
+  }
+
+  async getTeamReviewPermissions(
+    sessionId: string,
+    playerId: string
+  ): Promise<{ canStream: boolean; canDraw: boolean }> {
+    const { data, error } = await this.supabase
+      .from('session_participants')
+      .select('can_stream, can_draw')
+      .eq('session_id', sessionId)
+      .eq('player_id', playerId)
+      .maybeSingle();
+    if (error) throw error;
+    return {
+      canStream: !!(data as { can_stream?: boolean } | null)?.can_stream,
+      canDraw: !!(data as { can_draw?: boolean } | null)?.can_draw,
+    };
+  }
+
+  async updateTeamReviewPermissions(
+    sessionId: string,
+    playerId: string,
+    patch: { canStream?: boolean; canDraw?: boolean }
+  ): Promise<{ canStream: boolean; canDraw: boolean }> {
+    const update: Record<string, boolean> = {};
+    if (patch.canStream !== undefined) update['can_stream'] = patch.canStream;
+    if (patch.canDraw !== undefined) update['can_draw'] = patch.canDraw;
+    if (Object.keys(update).length === 0) {
+      return this.getTeamReviewPermissions(sessionId, playerId);
+    }
+    const { data, error } = await this.supabase
+      .from('session_participants')
+      .update(update)
+      .eq('session_id', sessionId)
+      .eq('player_id', playerId)
+      .select('can_stream, can_draw')
+      .single();
+    if (error) throw error;
+    return {
+      canStream: !!(data as { can_stream?: boolean }).can_stream,
+      canDraw: !!(data as { can_draw?: boolean }).can_draw,
+    };
+  }
+
+  async removeTeamReviewParticipant(
+    sessionId: string,
+    playerId: string
+  ): Promise<void> {
+    const { error } = await this.supabase
+      .from('session_participants')
+      .delete()
+      .eq('session_id', sessionId)
+      .eq('player_id', playerId);
+    if (error) throw error;
+
+    // Block silent rejoin via the same link until the coach re-invites.
+    const now = new Date().toISOString();
+    const { error: inviteError } = await this.supabase.from('session_invites').upsert(
+      {
+        session_id: sessionId,
+        player_id: playerId,
+        status: 'dismissed',
+        responded_at: now,
+      },
+      { onConflict: 'session_id,player_id' }
+    );
+    if (inviteError) {
+      console.warn('[sessions] dismiss invite after kick failed', inviteError);
+    }
   }
 
   /**
@@ -414,6 +568,7 @@ export class SessionsService {
     const existing = await this.getSession(args.sessionId);
     const nextStatus: SessionStatus =
       existing?.session_type === 'solo_recording' ? 'live' : 'awaiting_coach_accept';
+    const uploadedAt = new Date().toISOString();
 
     const { data, error } = await this.supabase
       .from('sessions')
@@ -421,7 +576,13 @@ export class SessionsService {
         player_id: args.playerId,
         video_url: args.videoUrl,
         status: nextStatus,
-        uploaded_at: new Date().toISOString(),
+        uploaded_at: uploadedAt,
+        ...(existing?.session_type === 'solo_recording'
+          ? {
+              video_uploaded_at: uploadedAt,
+              student_upload_requested: true,
+            }
+          : {}),
       })
       .eq('id', args.sessionId)
       .select('*')
@@ -443,12 +604,14 @@ export class SessionsService {
     durationSeconds?: number | null;
   }): Promise<ReviewSession> {
     const duration = Number(args.durationSeconds);
+    const uploadedAt = new Date().toISOString();
     const { data, error } = await this.supabase
       .from('sessions')
       .update({
         video_url: args.videoUrl,
         status: 'live' satisfies SessionStatus,
-        uploaded_at: new Date().toISOString(),
+        uploaded_at: uploadedAt,
+        video_uploaded_at: uploadedAt,
         ...(Number.isFinite(duration) && duration > 0
           ? { duration_seconds: Number(duration.toFixed(3)) }
           : {}),
@@ -459,6 +622,56 @@ export class SessionsService {
 
     if (error) throw error;
     return data as ReviewSession;
+  }
+
+  async attachGameplayVideo(args: {
+    sessionId: string;
+    videoUrl: string;
+  }): Promise<ReviewSession> {
+    const { data, error } = await this.supabase
+      .from('sessions')
+      .update({
+        video_url: args.videoUrl,
+        uploaded_at: new Date().toISOString(),
+      })
+      .eq('id', args.sessionId)
+      .eq('session_type', 'live_watch')
+      .select('*')
+      .single();
+
+    if (error) throw error;
+    return data as ReviewSession;
+  }
+
+  async attachGameplayYouTube(sessionId: string, youtubeVideoId: string): Promise<ReviewSession> {
+    const id = youtubeVideoId.trim();
+    if (!id) throw new Error('YouTube video ID is required.');
+    const { data, error } = await this.supabase
+      .from('sessions')
+      .update({
+        video_url: null,
+        youtube_video_id: id,
+        uploaded_at: new Date().toISOString(),
+      })
+      .eq('id', sessionId)
+      .eq('session_type', 'live_watch')
+      .select('*')
+      .single();
+    if (error) throw error;
+    return data as ReviewSession;
+  }
+
+  async setLiveWatchStartOffset(sessionId: string, startOffsetSeconds: number): Promise<void> {
+    const offset = Number(startOffsetSeconds);
+    if (!Number.isFinite(offset) || offset < 0) {
+      throw new Error('Enter a valid broadcast start time.');
+    }
+    const { error } = await this.supabase
+      .from('sessions')
+      .update({ start_offset_seconds: Number(offset.toFixed(3)) })
+      .eq('id', sessionId)
+      .eq('session_type', 'live_watch');
+    if (error) throw error;
   }
 
   async updateStatus(sessionId: string, status: SessionStatus): Promise<ReviewSession> {
@@ -551,6 +764,65 @@ export class SessionsService {
     if (error) throw error;
   }
 
+  /** Writes the live solo-review snapshot. Failures are logged and do not stop the review. */
+  async saveSoloReviewState(sessionId: string, state: SoloReviewState): Promise<void> {
+    const { error } = await this.supabase
+      .from('sessions')
+      .update({ review_state: state })
+      .eq('id', sessionId)
+      .eq('session_type', 'solo_recording');
+    if (error) console.warn('[sessions] review state save failed', error);
+  }
+
+  async pauseRecordSession(sessionId: string): Promise<SoloReviewState> {
+    const { data, error } = await this.supabase.rpc('pause_solo_record_session', {
+      p_session_id: sessionId,
+    });
+    if (error) throw error;
+    if (!data || typeof data !== 'object') {
+      throw new Error('The session pause was not saved.');
+    }
+    return data as SoloReviewState;
+  }
+
+  async resumeRecordSession(sessionId: string): Promise<void> {
+    const { error } = await this.supabase.rpc('resume_solo_record_session', {
+      p_session_id: sessionId,
+    });
+    if (error) throw error;
+  }
+
+  async updateSessionEditDraft(sessionId: string, editDraft: ReviewSession['edit_draft']): Promise<void> {
+    const { error } = await this.supabase
+      .from('sessions')
+      .update({ edit_draft: editDraft })
+      .eq('id', sessionId)
+      .eq('session_type', 'solo_recording');
+    if (error) throw error;
+  }
+
+  async publishSessionEdits(sessionId: string, editDraft: ReviewSession['edit_draft']): Promise<void> {
+    const { error } = await this.supabase
+      .from('sessions')
+      .update({ edit_draft: editDraft, edit_published: editDraft })
+      .eq('id', sessionId)
+      .eq('session_type', 'solo_recording');
+    if (error) throw error;
+  }
+
+  async listTeamSessions(coachId: string, teamId: string): Promise<ReviewSession[]> {
+    const { data, error } = await this.supabase
+      .from('sessions')
+      .select('*')
+      .eq('coach_id', coachId)
+      .eq('team_id', teamId)
+      .in('status', ['reviewing', 'completed'])
+      .eq('hidden_from_coach', false)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    return (data ?? []) as ReviewSession[];
+  }
+
   /** Player hides a session from their workspace only — coach history stays. */
   async hideSessionForPlayer(sessionId: string): Promise<void> {
     const { error } = await this.supabase
@@ -595,6 +867,24 @@ export class SessionsService {
 
     if (error) throw error;
     return (data as ReviewSession) ?? null;
+  }
+
+
+  async listTeamLiveWatchSessions(
+    coachId: string,
+    teamId: string
+  ): Promise<ReviewSession[]> {
+    const { data, error } = await this.supabase
+      .from('sessions')
+      .select('*')
+      .eq('coach_id', coachId)
+      .eq('team_id', teamId)
+      .eq('session_type', 'live_watch')
+      .in('status', ['reviewing', 'completed'])
+      .eq('hidden_from_coach', false)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    return (data ?? []) as ReviewSession[];
   }
 
   async getDisplayName(userId: string): Promise<string | null> {

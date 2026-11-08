@@ -14,7 +14,12 @@ export class LandingComponent implements OnInit, OnDestroy {
   private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
 
-  readonly bgImages = ['/landing-bg-1.png', '/landing-bg-2.png', '/landing-bg-3.png'] as const;
+  readonly bgImages = [
+    '/landing-bg-1.png',
+    '/landing-bg-2.png',
+    '/landing-bg-3.png',
+    '/landing-bg-4.png',
+  ] as const;
   readonly bgIndex = signal(0);
   private bgTimer: ReturnType<typeof setInterval> | null = null;
 

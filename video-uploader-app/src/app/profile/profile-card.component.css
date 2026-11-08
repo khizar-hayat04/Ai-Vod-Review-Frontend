@@ -254,6 +254,15 @@
   padding-left: 0.65rem;
 }
 
+.team-badge-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.team-badge-link:hover {
+  text-decoration: underline;
+}
+
 .featured-list {
   list-style: none;
   margin: 0;

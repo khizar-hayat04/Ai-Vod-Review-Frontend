@@ -51,30 +51,23 @@
         </div>
 
         <div class="feed-switcher" role="tablist" aria-label="Screen feed">
-          <button
-            type="button"
-            role="tab"
-            class="feed-tab"
-            [class.is-active]="streamSelectedFeed() === 'player'"
-            [disabled]="!streamPlayerActive()"
-            (click)="selectStreamFeed('player')"
-            [attr.aria-selected]="streamSelectedFeed() === 'player'"
-          >
-            Player's Screen
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="feed-tab"
-            [class.is-active]="streamSelectedFeed() === 'coach'"
-            [disabled]="!streamCoachActive()"
-            (click)="selectStreamFeed('coach')"
-            [attr.aria-selected]="streamSelectedFeed() === 'coach'"
-          >
-            Coach's Screen
-          </button>
+          @for (share of activeStreamers(); track share.userId) {
+            <button
+              type="button"
+              role="tab"
+              class="feed-tab"
+              [class.is-active]="streamSelectedFeed() === share.userId"
+              (click)="selectStreamFeed(share.userId)"
+              [attr.aria-selected]="streamSelectedFeed() === share.userId"
+            >
+              {{ share.displayName }}
+            </button>
+          }
         </div>
       </div>
+    }
+    @if (isLiveStreamShell() && !isReviewing() && nowWatchingLabel(); as watching) {
+      <p class="now-watching" aria-live="polite">{{ watching }}</p>
     }
     <div class="watch-stage" [class.is-dimmed]="showWaitingOverlay() || isDeclined()">
       <div class="watch-layout">
@@ -84,13 +77,10 @@
             #videoWrapper
             [class.is-stream-main]="isLiveStreamShell() && !isReviewing()"
           >
-            @if (isLiveStreamShell() && !isReviewing()) {
+            @if (isLiveStreamShell() && !isReviewing() && !s.youtube_video_id && !s.video_url) {
               <!-- Selected coach/player share fills the main player (not PiP). -->
               <div class="video-wrapper is-stream-main">
                 @if (streamMainStream(); as screenStream) {
-                  @if (streamMainFeedLabel(); as label) {
-                    <span class="feed-badge">{{ label }}</span>
-                  }
                   <video
                     #videoEl
                     #screenShareVideo
@@ -102,21 +92,47 @@
                     (loadedmetadata)="playScreenShareVideo($event)"
                     (click)="blockVideoInteract($event)"
                   ></video>
-                  <canvas #canvasEl class="draw-canvas"></canvas>
+                  <canvas
+                    #canvasEl
+                    class="draw-canvas"
+                    [class.draw-active]="isDrawMode && canDraw()"
+                    (pointerdown)="onDrawPointerDown($event)"
+                    (pointermove)="onDrawPointerMove($event)"
+                    (pointerup)="onDrawPointerUp($event)"
+                    (pointerleave)="onDrawPointerUp($event)"
+                    (pointercancel)="onDrawPointerUp($event)"
+                  ></canvas>
                 } @else {
                   <div class="video-missing stream-waiting">
                     <p class="status-label">Start Screen Share</p>
                     <p class="status-hint">
-                      Share your screen anytime. Use the tabs above to switch when both of you are sharing.
+                      Share your screen when allowed. Use the tabs above to switch between active streams.
                     </p>
                   </div>
                 }
               </div>
-            } @else if (s.video_url) {
+            } @else if (s.youtube_video_id && !narrationReady()) {
+              <div
+                class="video-wrapper youtube-video-wrapper"
+                [class.is-stream-main]="isLiveStreamShell() && !isReviewing()"
+              >
+                <div #youtubeVideoHost class="youtube-video-host"></div>
+                <canvas
+                  #canvasEl
+                  class="draw-canvas"
+                  [class.draw-active]="isDrawMode && canDraw()"
+                  (pointerdown)="onDrawPointerDown($event)"
+                  (pointermove)="onDrawPointerMove($event)"
+                  (pointerup)="onDrawPointerUp($event)"
+                  (pointerleave)="onDrawPointerUp($event)"
+                  (pointercancel)="onDrawPointerUp($event)"
+                ></canvas>
+              </div>
+            } @else if (s.video_url || narrationReady()) {
               <div class="video-wrapper">
                 <video
                   #videoEl
-                  [src]="s.video_url"
+                  [src]="narrationReady() ? s.narration_video_url : s.video_url"
                   [style.transform]="videoTransform"
                   preload="metadata"
                   playsinline
@@ -127,7 +143,16 @@
                   (pause)="onPause()"
                   (click)="blockVideoInteract($event)"
                 ></video>
-                <canvas #canvasEl class="draw-canvas"></canvas>
+                <canvas
+                  #canvasEl
+                  class="draw-canvas"
+                  [class.draw-active]="isDrawMode && canDraw()"
+                  (pointerdown)="onDrawPointerDown($event)"
+                  (pointermove)="onDrawPointerMove($event)"
+                  (pointerup)="onDrawPointerUp($event)"
+                  (pointerleave)="onDrawPointerUp($event)"
+                  (pointercancel)="onDrawPointerUp($event)"
+                ></canvas>
 
                 @if (explanationPlaying()) {
                   <div class="explanation-playing-bar" role="status" aria-live="polite">
@@ -205,8 +230,8 @@
                   class="seek-bar"
                   [class.is-interactive]="isReviewing()"
                   min="0"
-                  [max]="duration || 1"
-                  [value]="currentTime"
+                  [max]="reviewDuration || 1"
+                  [value]="reviewPosition"
                   [disabled]="!isReviewing()"
                   (input)="onSeekBarInput($event)"
                 />
@@ -251,7 +276,7 @@
                   [style.top.px]="tip.top"
                 >{{ tip.text }}</div>
               </div>
-              <span class="time-label">{{ formatTime(currentTime) }} / {{ formatTime(duration) }}</span>
+              <span class="time-label">{{ formatTime(reviewPosition) }} / {{ formatTime(reviewDuration) }}</span>
             </div>
             }
 
@@ -262,6 +287,9 @@
               <p class="review-hint">
                 Review Mode — scrub freely, click cyan markers to replay coach explanations.
               </p>
+              @if (isCoachReview()) {
+                <a class="ctrl-btn" [routerLink]="['/session', s.id, 'attach-gameplay']">Replace Gameplay</a>
+              }
               @if (isStatusReviewing()) {
                 <button
                   type="button"
@@ -313,7 +341,15 @@
                   class="ctrl-btn share-btn"
                   [class.is-live]="voice.isScreenSharing()"
                   (click)="toggleStreamScreenShare()"
-                  [disabled]="!voiceJoined()"
+                  [disabled]="
+                    !voiceJoined() ||
+                    (isTeamReview() && !canStream() && !voice.isScreenSharing())
+                  "
+                  [attr.title]="
+                    isTeamReview() && !canStream() && !voice.isScreenSharing()
+                      ? 'Coach has not allowed screen share yet'
+                      : null
+                  "
                 >
                   {{
                     !voiceJoined()
@@ -326,6 +362,26 @@
                 @if (voice.screenShareError(); as shareErr) {
                   <p class="voice-error">{{ shareErr }}</p>
                 }
+              }
+
+              @if (isTeamReview() && !isReviewing()) {
+                <app-draw-toolbar
+                  [enabled]="canDraw()"
+                  [sessionId]="sessionId"
+                  [disableExplanationRecording]="isSoloRecording()"
+                  [videoTimestamp]="currentTime"
+                  [canUndo]="strokes.length > 0"
+                  [canRedo]="redoStack.length > 0"
+                  [isOpen]="isDrawMode"
+                  (isOpenChange)="onDrawOpenChange($event)"
+                  (toolChange)="onDrawToolChange($event)"
+                  (colorChange)="onDrawColorChange($event)"
+                  (undo)="undoLocalDraw($event)"
+                  (redo)="redoLocalDraw($event)"
+                  (clear)="clearLocalDrawing($event)"
+                  (explanationSaved)="onToolbarExplanationSaved($event)"
+                  (requestClearCanvas)="clearLocalDrawing()"
+                ></app-draw-toolbar>
               }
 
               @if (!isLiveStreamShell()) {
@@ -416,6 +472,7 @@
               <span class="timestamp">{{ formatTime(ann.timestamp) }}</span>
               <div class="annotation-copy">
                 <span class="ann-text">{{ ann.text || 'Flag' }}</span>
+                <span class="attr-badge" *ngIf="ann.playerName">{{ ann.playerName }}</span>
                 <span
                   class="history-badge"
                   *ngIf="historyBadgeLabel(ann.priorSessionNumbers) as hist"

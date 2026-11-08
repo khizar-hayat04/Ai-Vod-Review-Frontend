@@ -4,6 +4,7 @@ export interface TeamRow {
   id: string;
   coach_id: string;
   team_name: string;
+  logo_url: string | null;
   created_at: string;
 }
 
@@ -31,6 +32,7 @@ export interface TeamMemberView {
 export interface CoachTeamView {
   id: string;
   teamName: string;
+  logoUrl: string | null;
   createdAt: string;
   members: TeamMemberView[];
   acceptedCount: number;
@@ -52,6 +54,18 @@ export interface PlayerAcceptedTeam {
   coachId: string;
   coachDisplayName: string;
   acceptedAt: string | null;
+}
+
+/** Player-facing roster page — names only, no performance data. */
+export interface PlayerTeamRosterView {
+  teamId: string;
+  teamName: string;
+  coachId: string;
+  coachDisplayName: string;
+  members: Array<{
+    playerId: string;
+    displayName: string;
+  }>;
 }
 
 export const TEAM_MAX_PLAYERS = 5;

@@ -1,0 +1,385 @@
+﻿@if (loading()) {
+  <p class="status-line">Opening Live Watchâ€¦</p>
+} @else if (error()) {
+  <section class="panel">
+    <p class="empty-title">Couldn't start Live Watch</p>
+    <p class="empty-desc">{{ error() }}</p>
+    <a routerLink="/workspace/teams" class="ghost-btn">Back to Teams</a>
+  </section>
+} @else {
+  @if (!setupRequired()) {
+    <header class="watch-top" [class.has-stream]="liveStreamOpen()">
+      <div class="watch-heading">
+        <p class="eyebrow">Live Watch Notes</p>
+        <div class="watch-title-row">
+          @if (!historyView() && liveStreamOpen()) {
+            <h1>{{ teamName() }}</h1>
+            <div class="active-time-editor" role="group" aria-label="Session timer">
+              <span class="active-time-segment timer" contenteditable="true" role="textbox" aria-label="Minutes" spellcheck="false" (click)="selectTimeSegment($event)" (input)="updateTimeSegment('minutes', $event)" (blur)="commitTimeSegment('minutes', $event)" (keydown.enter)="confirmTimeSegment($event)">{{ startMinutesInput() }}</span><span class="active-time-separator" aria-hidden="true">:</span><span class="active-time-segment timer" contenteditable="true" role="textbox" aria-label="Seconds" spellcheck="false" (click)="selectTimeSegment($event)" (input)="updateTimeSegment('seconds', $event)" (blur)="commitTimeSegment('seconds', $event)" (keydown.enter)="confirmTimeSegment($event)">{{ startSecondsInput() }}</span>
+              <div class="active-time-stepper" aria-label="Adjust minutes">
+                <button type="button" class="timer-step-btn" aria-label="Increase minutes" [disabled]="ending() || restarting()" (click)="adjustStartTime(60)">&#9650;</button>
+                <button type="button" class="timer-step-btn" aria-label="Decrease minutes" [disabled]="ending() || restarting() || elapsedSec() < 60" (click)="adjustStartTime(-60)">&#9660;</button>
+              </div>
+            </div>
+            @if (setupRequired()) {
+              <div class="timer-stepper" aria-label="Adjust match start time">
+                <button type="button" class="timer-step-btn" aria-label="Increase start time" [disabled]="starting()" (click)="adjustStartTime(60)">&#9650;</button>
+                <button type="button" class="timer-step-btn" aria-label="Decrease start time" [disabled]="starting() || startOffsetSec() < 60" (click)="adjustStartTime(-60)">&#9660;</button>
+              </div>
+            } @else {
+              <div class="header-timer-actions" aria-label="Timer controls">
+                <button type="button" class="icon-btn" [disabled]="ending() || restarting()" (click)="togglePlayback()" [attr.aria-label]="paused() ? 'Resume' : 'Pause'" [title]="paused() ? 'Resume' : 'Pause'">
+                  {{ paused() ? '&#9654;' : '&#10074;&#10074;' }}
+                </button>
+                <button type="button" class="icon-btn" [disabled]="ending() || restarting()" (click)="restartSession()" aria-label="Restart" title="Restart">&#8635;</button>
+                <span class="timer-help-wrap" (mouseenter)="positionTimerHelp($event.currentTarget)">
+                  <button type="button" class="tag-help-btn timer-help-btn" aria-label="Timer guidance" aria-describedby="timer-help-tooltip-stream">?</button>
+                  <span id="timer-help-tooltip-stream" class="tag-help-tooltip timer-help-tooltip" [class.is-auto-open]="timerHelpOpen()" [class.is-below]="timerHelpBelow()" role="tooltip">
+                    @if (timerHelpOpen()) { <button type="button" class="timer-help-close" (click)="dismissTimerHelp()" aria-label="Close timer guidance">×</button> }
+                    Set the timer to your team's match start time, then press Play — this keeps every flag and note aligned to the exact moment in the stream.
+                  </span>
+                </span>
+              </div>
+            }
+          }
+        </div>
+        @if (historyView()) {
+          <p class="session-duration">{{ sessionDurationLabel() }}</p>
+        }
+      </div>
+      <div class="header-actions">
+        @if (!historyView()) {
+          <button type="button" class="ghost-btn" (click)="openStreamModal()">Open Stream</button>
+          <button type="button" class="ghost-btn danger-btn" [disabled]="ending() || canceling()" (click)="requestCancelSession()">Cancel Session</button>
+        }
+        <button type="button" class="ghost-btn" [disabled]="ending() || canceling()" (click)="endSession()">
+          {{ ending() ? 'Leavingâ€¦' : historyView() ? 'Leave session' : 'End session' }}
+        </button>
+      </div>
+    </header>
+  }
+
+  @if (!historyView()) {
+    @if (setupRequired()) {
+      <section class="live-watch-layout setup-layout" aria-label="Match setup">
+        <aside class="live-watch-panel setup-panel">
+          <button type="button" class="icon-btn setup-close-btn" (click)="closePreStart()" aria-label="Return to Team Analysis" title="Return to Team Analysis">&times;</button>
+          <div class="setup-panel-header">
+            <p class="eyebrow">Live Watch Notes</p>
+            <h2 class="panel-team-name">{{ teamName() }}</h2>
+          </div>
+
+          <label class="setup-timer-label">Match start time</label>
+          <div class="setup-time-editor" role="group" aria-label="Match start time">
+            <span
+              class="time-segment timer"
+              contenteditable="true"
+              role="textbox"
+              aria-label="Minutes"
+              spellcheck="false"
+              (click)="selectTimeSegment($event)"
+              (input)="updateTimeSegment('minutes', $event)"
+              (blur)="commitTimeSegment('minutes', $event)"
+              (keydown.enter)="confirmTimeSegment($event)"
+            >{{ startMinutesInput() }}</span><span class="time-separator" aria-hidden="true">:</span><span
+              class="time-segment timer"
+              contenteditable="true"
+              role="textbox"
+              aria-label="Seconds"
+              spellcheck="false"
+              (click)="selectTimeSegment($event)"
+              (input)="updateTimeSegment('seconds', $event)"
+              (blur)="commitTimeSegment('seconds', $event)"
+              (keydown.enter)="confirmTimeSegment($event)"
+            >{{ startSecondsInput() }}</span>
+            <div class="setup-time-stepper" aria-label="Adjust minutes">
+              <button type="button" class="timer-step-btn" aria-label="Increase minutes" [disabled]="starting()" (click)="adjustStartTime(60)">&#9650;</button>
+              <button type="button" class="timer-step-btn" aria-label="Decrease minutes" [disabled]="starting() || startOffsetSec() < 60" (click)="adjustStartTime(-60)">&#9660;</button>
+            </div>
+          </div>
+
+          <p class="timer-hint">Click to set your match's start time</p>
+
+          @if (liveStreamOpen()) {
+            <div class="setup-stream-preview" aria-label="Live stream preview">
+              <div class="youtube-cover">
+                <div #liveStreamHost class="live-stream-host"></div>
+              </div>
+            </div>
+          }
+
+          <div class="setup-action-row">
+            <button type="button" class="setup-btn secondary-btn" (click)="openStreamModal()">Open Stream</button>
+            <button type="button" class="setup-btn start-btn" [disabled]="ending() || restarting()" (click)="togglePlayback()">{{ starting() ? 'Startingâ€¦' : 'Start' }}</button>
+          </div>
+        </aside>
+      </section>
+    } @else if (liveStreamOpen()) {
+      <section class="live-watch-layout" [class.is-setup]="setupRequired()" aria-label="Live stream view">
+        <div class="live-stream-column">
+          <section class="live-stream-section" aria-label="Live stream">
+            <div class="youtube-cover">
+              <div #liveStreamHost class="live-stream-host"></div>
+            </div>
+            <div class="stream-controls" aria-label="Stream controls">
+              <button type="button" class="stream-control-btn" [attr.aria-label]="streamMuted() ? 'Unmute stream' : 'Mute stream'" (click)="toggleStreamMute()" title="Mute/Unmute">{{ streamMuted() ? '🔇' : '🔊' }}</button>
+              <button type="button" class="stream-control-btn close-stream-control" (click)="clearLiveStream()" aria-label="Close live stream" title="Close stream">Close stream</button>
+            </div>
+          </section>
+        </div>
+        <aside class="live-watch-panel">
+          <div class="tag-log-wrap">
+            <p class="log-label">Logged entries</p>
+            @if (tags().length) {
+              <ul class="tag-log" aria-label="Logged entries">
+                @for (tag of tags(); track tag.id) {
+                  <li class="tag-row" [attr.data-category]="tag.category">
+                    <span class="tag-time">{{ timestampLabel(tag.timestamp) }}</span>
+                    <span class="tag-dot" aria-hidden="true"></span>
+                    <span class="tag-player">{{ tag.playerName }}</span>
+                    <span class="tag-log-text">{{ tag.text || (tag.category === 'good_play' ? 'Good Play' : tag.category === 'question' ? 'Question' : 'Mistake') }}</span>
+                  </li>
+                }
+              </ul>
+            } @else { <p class="empty-log">No entries yet.</p> }
+          </div>
+          <div class="panel-divider"></div>
+          <div class="note-row">
+            <input class="note-input" type="text" maxlength="240" placeholder="Quick note" [ngModel]="noteText()" (ngModelChange)="noteText.set($event)" (keydown.enter)="onNoteEnter($event)" autocomplete="off" />
+            <button type="button" class="add-btn inline-add-btn" [disabled]="saving() || ending() || restarting()" (click)="addTag()">{{ saving() ? 'Savingâ€¦' : 'Add' }}</button>
+          </div>
+
+          <div class="category-row">
+            <div class="category-toggle category-stack" role="group" aria-label="Tag category">
+              <button type="button" class="cat-btn is-mistake" [class.is-on]="category() === 'mistake'" (click)="setCategory('mistake')" (dblclick)="instantAdd()">Mistake</button>
+              <button type="button" class="cat-btn is-good" [class.is-on]="category() === 'good_play'" (click)="setCategory('good_play')" (dblclick)="instantAdd()">Good Play</button>
+              <button type="button" class="cat-btn is-question" [class.is-on]="category() === 'question'" (click)="setCategory('question')" (dblclick)="instantAdd()">Question</button>
+            </div>
+            <span class="tag-help" [class.is-auto-open]="tagHelpAutoOpen()" (click)="$event.stopPropagation()" (mouseenter)="positionTagHelp($event.currentTarget)">
+              <button type="button" class="tag-help-btn" aria-label="Tagging help" aria-describedby="tag-help-tooltip-stream">?</button>
+              <span id="tag-help-tooltip-stream" class="tag-help-tooltip" [class.is-below]="tagHelpBelow()" role="tooltip">
+                @if (tagHelpAutoOpen()) { <button type="button" class="tag-help-close" (click)="dismissTagHelp()" aria-label="Close tagging guidance">×</button> }
+                Select a tag and add a note, or double-click a tag to flag the timestamp with it.
+              </span>
+            </span>
+          </div>
+          @if (saveError(); as err) { <p class="save-error">{{ err }}</p> }
+        </aside>
+      </section>
+    } @else {
+      <section class="live-watch-layout no-stream-layout" aria-label="Live session notes">
+        <aside class="live-watch-panel no-stream-panel">
+          <div class="panel-header-block">
+            <h2 class="panel-team-name">{{ teamName() }}</h2>
+            <div class="panel-timer-row">
+              <div class="active-time-editor" role="group" aria-label="Session timer">
+                <span class="active-time-segment panel-timer timer" contenteditable="true" role="textbox" aria-label="Minutes" spellcheck="false" (click)="selectTimeSegment($event)" (input)="updateTimeSegment('minutes', $event)" (blur)="commitTimeSegment('minutes', $event)" (keydown.enter)="confirmTimeSegment($event)">{{ startMinutesInput() }}</span><span class="active-time-separator panel-timer" aria-hidden="true">:</span><span class="active-time-segment panel-timer timer" contenteditable="true" role="textbox" aria-label="Seconds" spellcheck="false" (click)="selectTimeSegment($event)" (input)="updateTimeSegment('seconds', $event)" (blur)="commitTimeSegment('seconds', $event)" (keydown.enter)="confirmTimeSegment($event)">{{ startSecondsInput() }}</span>
+                <div class="active-time-stepper" aria-label="Adjust minutes">
+                  <button type="button" class="timer-step-btn" aria-label="Increase minutes" [disabled]="ending() || restarting()" (click)="adjustStartTime(60)">&#9650;</button>
+                  <button type="button" class="timer-step-btn" aria-label="Decrease minutes" [disabled]="ending() || restarting() || elapsedSec() < 60" (click)="adjustStartTime(-60)">&#9660;</button>
+                </div>
+              </div>
+              <div class="header-timer-actions" aria-label="Timer controls">
+                <button type="button" class="icon-btn" [disabled]="ending() || restarting()" (click)="togglePlayback()" [attr.aria-label]="paused() ? 'Resume' : 'Pause'" [title]="paused() ? 'Resume' : 'Pause'">
+                  {{ paused() ? '&#9654;' : '&#10074;&#10074;' }}
+                </button>
+                <button type="button" class="icon-btn" [disabled]="ending() || restarting()" (click)="restartSession()" aria-label="Restart" title="Restart">&#8635;</button>
+                <span class="timer-help-wrap" (mouseenter)="positionTimerHelp($event.currentTarget)">
+                  <button type="button" class="tag-help-btn timer-help-btn" aria-label="Timer guidance" aria-describedby="timer-help-tooltip-panel">?</button>
+                  <span id="timer-help-tooltip-panel" class="tag-help-tooltip timer-help-tooltip" [class.is-auto-open]="timerHelpOpen()" [class.is-below]="timerHelpBelow()" role="tooltip">
+                    @if (timerHelpOpen()) { <button type="button" class="timer-help-close" (click)="dismissTimerHelp()" aria-label="Close timer guidance">×</button> }
+                    Set the timer to your team's match start time, then press Play — this keeps every flag and note aligned to the exact moment in the stream.
+                  </span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="tag-log-wrap">
+            <p class="log-label">Logged entries</p>
+            @if (tags().length) {
+              <ul class="tag-log" aria-label="Logged entries">
+                @for (tag of tags(); track tag.id) {
+                  <li class="tag-row" [attr.data-category]="tag.category">
+                    <span class="tag-time">{{ timestampLabel(tag.timestamp) }}</span>
+                    <span class="tag-dot" aria-hidden="true"></span>
+                    <span class="tag-player">{{ tag.playerName }}</span>
+                    <span class="tag-log-text">{{ tag.text || (tag.category === 'good_play' ? 'Good Play' : tag.category === 'question' ? 'Question' : 'Mistake') }}</span>
+                  </li>
+                }
+              </ul>
+            } @else { <p class="empty-log">No entries yet.</p> }
+          </div>
+
+          <div class="panel-divider"></div>
+
+          <div class="note-row">
+            <input class="note-input" type="text" maxlength="240" placeholder="Quick note" [ngModel]="noteText()" (ngModelChange)="noteText.set($event)" (keydown.enter)="onNoteEnter($event)" autocomplete="off" />
+            <button type="button" class="add-btn inline-add-btn" [disabled]="saving() || ending() || restarting()" (click)="addTag()">{{ saving() ? 'Savingâ€¦' : 'Add' }}</button>
+          </div>
+
+          <div class="category-row">
+            <div class="category-toggle category-stack" role="group" aria-label="Tag category">
+              <button type="button" class="cat-btn is-mistake" [class.is-on]="category() === 'mistake'" (click)="setCategory('mistake')" (dblclick)="instantAdd()">Mistake</button>
+              <button type="button" class="cat-btn is-good" [class.is-on]="category() === 'good_play'" (click)="setCategory('good_play')" (dblclick)="instantAdd()">Good Play</button>
+              <button type="button" class="cat-btn is-question" [class.is-on]="category() === 'question'" (click)="setCategory('question')" (dblclick)="instantAdd()">Question</button>
+            </div>
+            <span class="tag-help" [class.is-auto-open]="tagHelpAutoOpen()" (click)="$event.stopPropagation()" (mouseenter)="positionTagHelp($event.currentTarget)">
+              <button type="button" class="tag-help-btn" aria-label="Tagging help" aria-describedby="tag-help-tooltip-panel">?</button>
+              <span id="tag-help-tooltip-panel" class="tag-help-tooltip" [class.is-below]="tagHelpBelow()" role="tooltip">
+                @if (tagHelpAutoOpen()) { <button type="button" class="tag-help-close" (click)="dismissTagHelp()" aria-label="Close tagging guidance">×</button> }
+                Select a tag and add a note, or double-click a tag to flag the timestamp with it.
+              </span>
+            </span>
+          </div>
+
+          @if (saveError(); as err) { <p class="save-error">{{ err }}</p> }
+        </aside>
+      </section>
+    }
+  }
+
+  @if (historyView()) {
+    <section class="history-actions-panel" aria-label="Session actions">
+      <div>
+        <p class="eyebrow">Session actions</p>
+        <p class="history-action-copy">
+          {{ gameplayAttached() ? 'Gameplay is attached to this session.' : 'Add the match recording to review these notes on video.' }}
+        </p>
+      </div>
+      <button type="button" class="add-btn" (click)="openGameplayAction()">
+        {{ gameplayAttached() ? 'Proceed to Review' : 'Upload Gameplay' }}
+      </button>
+    </section>
+  }
+
+  @if (!historyView() && attributionOpen()) {
+    <div class="modal-backdrop" role="presentation" (click)="cancelAttribution()">
+      <section
+        class="attribution-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="attribution-title"
+        (click)="$event.stopPropagation()"
+      >
+        <p class="eyebrow">Note attribution</p>
+        <h2 id="attribution-title">Who is this note for?</h2>
+        <p class="modal-copy">Choose a player, None, or Whole Team.</p>
+        <div class="attribution-options">
+          @for (player of roster(); track player.playerId) {
+            <button type="button" class="attribution-btn" (click)="chooseAttribution(player.playerId)">
+              {{ player.displayName }}
+            </button>
+          }
+          <button type="button" class="attribution-btn" (click)="chooseAttribution('none')">
+            None
+          </button>
+          <button type="button" class="attribution-btn is-collective" (click)="chooseAttribution('team')">
+            Whole Team
+          </button>
+        </div>
+        <button type="button" class="ghost-btn modal-cancel" (click)="cancelAttribution()">Cancel</button>
+      </section>
+    </div>
+  }
+
+  @if (historyView() && tags().length > 0) {
+    <ul class="tag-log" aria-label="Recent tags">
+      @for (tag of tags(); track tag.id) {
+        <li class="tag-row" [attr.data-category]="tag.category">
+          <button
+            type="button"
+            class="tag-delete"
+            [disabled]="historyView() || saving() || restarting()"
+            (click)="removeTag(tag, $event)"
+            [attr.aria-label]="'Delete ' + (tag.category === 'good_play' ? 'Good Play' : 'Mistake') + ' at ' + timestampLabel(tag.timestamp)"
+            title="Delete entry"
+          >
+            Ã—
+          </button>
+          <span class="tag-time">{{ timestampLabel(tag.timestamp) }}</span>
+          <span class="tag-cat">{{
+            tag.category === 'good_play' ? 'Good Play' : 'Mistake'
+          }}</span>
+          <span class="tag-player">{{ tag.playerName }}</span>
+          @if (tag.text) {
+            <span class="tag-text">{{ tag.text }}</span>
+          }
+        </li>
+      }
+    </ul>
+  }
+
+  @if (savedModalOpen()) {
+    <div class="modal-backdrop" role="presentation">
+      <section
+        class="attribution-modal saved-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="saved-title"
+      >
+        <p class="eyebrow">Session complete</p>
+        <h2 id="saved-title">Session saved in your team session history. You can always visit it anytime.</h2>
+        <div class="saved-modal-actions">
+          <button type="button" class="add-btn" (click)="closeSavedModal()">
+            Okay
+          </button>
+        </div>
+      </section>
+    </div>
+  }
+
+  @if (cancelModalOpen()) {
+    <div class="modal-backdrop" role="presentation" (click)="cancelCancelSession()">
+      <section
+        class="attribution-modal cancel-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cancel-title"
+        (click)="$event.stopPropagation()"
+      >
+        <p class="eyebrow">Cancel session</p>
+        <h2 id="cancel-title">Discard this session?</h2>
+        <p class="modal-copy">This cannot be undone.</p>
+        @if (saveError(); as err) { <p class="save-error">{{ err }}</p> }
+        <div class="saved-modal-actions">
+          <button type="button" class="ghost-btn" [disabled]="canceling()" (click)="cancelCancelSession()">Keep session</button>
+          <button type="button" class="add-btn danger-action-btn" [disabled]="canceling()" (click)="confirmCancelSession()">
+            {{ canceling() ? 'Discardingâ€¦' : 'Discard session' }}
+          </button>
+        </div>
+      </section>
+    </div>
+  }
+
+  @if (streamModalOpen()) {
+    <div class="modal-backdrop" role="presentation" (click)="closeStreamModal()">
+      <section class="attribution-modal stream-modal" role="dialog" aria-modal="true" aria-labelledby="stream-title" (click)="$event.stopPropagation()">
+        <p class="eyebrow">Optional live stream</p>
+        <h2 id="stream-title">Open Live Stream</h2>
+        <div class="stream-input-section">
+          <label for="youtube-stream-url">YouTube Live Stream</label>
+          <div class="stream-input-actions">
+            <input id="youtube-stream-url" class="stream-url-input" type="url" placeholder="youtube.com/live/..." [ngModel]="youtubeStreamUrl()" (ngModelChange)="youtubeStreamUrl.set($event)" (keydown.enter)="loadYouTubeStream()" />
+            <button type="button" class="add-btn" [disabled]="loadingLiveStream()" (click)="loadYouTubeStream()">Load</button>
+          </div>
+        </div>
+        <div class="stream-modal-divider"><span>or</span></div>
+        <div class="stream-input-section">
+          <label for="twitch-stream-url">Twitch Channel</label>
+          <div class="stream-input-actions">
+            <input id="twitch-stream-url" class="stream-url-input" type="text" placeholder="twitch.tv/channelname" [ngModel]="twitchStreamUrl()" (ngModelChange)="twitchStreamUrl.set($event)" (keydown.enter)="loadTwitchStream()" />
+            <button type="button" class="add-btn" [disabled]="loadingLiveStream()" (click)="loadTwitchStream()">Load</button>
+          </div>
+        </div>
+        @if (liveStreamError(); as streamError) { <p class="save-error">{{ streamError }}</p> }
+        <div class="stream-modal-actions">
+          <button type="button" class="ghost-btn" (click)="closeStreamModal()">Cancel</button>
+        </div>
+      </section>
+    </div>
+  }
+}
+
+
+

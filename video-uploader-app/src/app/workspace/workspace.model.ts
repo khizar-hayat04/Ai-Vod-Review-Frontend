@@ -1,9 +1,59 @@
+import { SessionType } from '../sessions/session.model';
+
 export interface WorkspaceStudent {
   playerId: string;
   displayName: string;
   sessionCount: number;
   lastSessionAt: string;
   noteBody: string;
+}
+
+export interface CoachPendingSoloSession {
+  sessionId: string;
+  playerName: string | null;
+  createdAt: string;
+  videoUploadedAt: string | null;
+  durationSeconds: number | null;
+}
+
+/** One row on the coach Sessions page (continue or history). */
+export interface CoachWorkspaceSession {
+  sessionId: string;
+  playerName: string;
+  sessionType: SessionType;
+  createdAt: string;
+  lastActivityAt: string;
+  durationSeconds: number | null;
+  pauseExpiresAt: string | null;
+  canResume: boolean;
+  noteCount: number;
+  flagCount: number;
+}
+
+export interface CoachSessionsPageData {
+  continueSessions: CoachWorkspaceSession[];
+  recentSessions: CoachWorkspaceSession[];
+  recentSessionCount: number;
+  recentPage: number;
+  recentPageSize: number;
+}
+
+export type CoachSessionStatsPeriod = 'all_time' | 'this_month' | 'last_30_days';
+
+export interface CoachSessionTypeStats {
+  completedSessions: number;
+  coachingSeconds: number;
+}
+
+export interface CoachSessionStatistics {
+  live: CoachSessionTypeStats;
+  stream: CoachSessionTypeStats;
+  record: CoachSessionTypeStats;
+  team: CoachSessionTypeStats;
+  overall: CoachSessionTypeStats & {
+    notesAdded: number;
+    flagsCreated: number;
+  };
 }
 
 /** Curated skill tag a coach has given a player. */
@@ -128,6 +178,15 @@ export interface WorkspaceResumeSession {
   unwatched: boolean;
 }
 
+/** Player's private notebook entry (`player_personal_notes`). */
+export interface PlayerPersonalNote {
+  id: string;
+  playerId: string;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /** Coach's private note about a student (`coach_student_notes`). */
 export interface CoachNoteRow {
   coach_id: string;
@@ -139,9 +198,11 @@ export interface CoachNoteRow {
 /** Payload / response for POST /api/mistakes/cluster */
 export interface MistakeClusterInput {
   text: string;
-  session_date: string;
-  session_number: number;
-  timestamp: number;
+  session_date?: string;
+  session_number?: number | null;
+  timestamp?: number | null;
+  player_id?: string;
+  player_name?: string;
 }
 
 export interface MistakeClusterOccurrence {
@@ -149,10 +210,42 @@ export interface MistakeClusterOccurrence {
   session_date: string;
   session_number: number | null;
   timestamp: number | null;
+  player_id?: string | null;
+  player_name?: string | null;
+}
+
+export interface MistakeClusterPlayerBreakdown {
+  player_name: string;
+  count: number;
 }
 
 export interface MistakeClusterGroup {
   label: string;
   count: number;
   occurrences: MistakeClusterOccurrence[];
+  player_breakdown: MistakeClusterPlayerBreakdown[];
+}
+
+/** Per-player mistake / good-play totals for a coach's team analysis. */
+export interface TeamPlayerNoteCounts {
+  mistakeCount: number;
+  goodPlayCount: number;
+}
+
+/** One session on the team-wide mistake trend (roster-attributed mistakes only). */
+export interface TeamSessionMistakePoint {
+  sessionId: string;
+  createdAt: string;
+  mistakeCount: number;
+}
+
+export interface TeamRosterNoteStats {
+  byPlayer: Record<string, TeamPlayerNoteCounts>;
+  sessionTrend: TeamSessionMistakePoint[];
+  mistakes: Array<{
+    text: string;
+    playerId: string;
+    sessionDate: string;
+    timestamp: number;
+  }>;
 }

@@ -35,6 +35,9 @@ importers:
       animejs:
         specifier: ^4.5.0
         version: 4.5.0(@types/three@0.185.4)(three@0.185.1)
+      fix-webm-duration:
+        specifier: ^1.0.6
+        version: 1.0.6
       html2canvas:
         specifier: ^1.4.1
         version: 1.4.1
@@ -1791,6 +1794,9 @@ packages:
   find-up@4.1.0:
     resolution: {integrity: sha512-PpOwAdQ/YlXQ2vj8a3h8IipDuYRi3wceVQQGYWxNINccq40Anw7BlsEXCMbt1Zt+OLA6Fq9suIpIWD0OsnISlw==}
     engines: {node: '>=8'}
+
+  fix-webm-duration@1.0.6:
+    resolution: {integrity: sha512-zVAqi4gE+8ywxJuAyV/rlJVX6CMtvyapEbQx6jyoeX9TMjdqAlt/FdG5d7rXSSkDVzTvS0H7CtwzHcH/vh4FPA==}
 
   flatted@3.4.2:
     resolution: {integrity: sha512-PjDse7RzhcPkIJwy5t7KPWQSZ9cAbzQXcafsetQoD7sOJRQlGikNbx7yZp2OotDnJyrDcbyRq3Ttb18iYOqkxA==}
@@ -4647,6 +4653,8 @@ snapshots:
     dependencies:
       locate-path: 5.0.0
       path-exists: 4.0.0
+
+  fix-webm-duration@1.0.6: {}
 
   flatted@3.4.2: {}
 

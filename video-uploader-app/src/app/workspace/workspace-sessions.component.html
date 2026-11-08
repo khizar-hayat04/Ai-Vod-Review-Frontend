@@ -1,0 +1,231 @@
+@if (loading()) {
+  <p class="status-line">Loading sessions…</p>
+} @else if (error()) {
+  <section class="empty-panel hud-frame">
+    <p class="empty-title">Couldn't load sessions</p>
+    <p class="empty-desc">{{ error() }}</p>
+    <button type="button" class="cta-button" (click)="load()">Retry</button>
+  </section>
+} @else {
+  <section class="panel hud-frame statistics-panel">
+    <div class="stats-heading">
+      <div class="panel-heading">
+        <p class="panel-eyebrow">Coach overview</p>
+        <p class="panel-title">Session Statistics</p>
+      </div>
+      <label class="period-filter">
+        <span>Period</span>
+        <select [value]="statisticsPeriod()" (change)="setStatisticsPeriod($event)">
+          <option value="all_time">All Time</option>
+          <option value="this_month">This Month</option>
+          <option value="last_30_days">Last 30 Days</option>
+        </select>
+      </label>
+    </div>
+    @if (statisticsError()) {
+      <p class="empty-desc" role="alert">{{ statisticsError() }}</p>
+    } @else if (statisticsLoading() || !statistics()) {
+      <p class="empty-inline">Loading statistics…</p>
+    } @else {
+      <div class="stats-grid">
+        <article class="stat-card">
+          <span class="stat-label">Live Sessions</span>
+          <strong>{{ statistics()!.live.completedSessions }}</strong>
+          <span class="stat-detail">{{ coachingHours(statistics()!.live.coachingSeconds) }} coaching</span>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Stream Sessions</span>
+          <strong>{{ statistics()!.stream.completedSessions }}</strong>
+          <span class="stat-detail">{{ coachingHours(statistics()!.stream.coachingSeconds) }} coaching</span>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Record Sessions</span>
+          <strong>{{ statistics()!.record.completedSessions }}</strong>
+          <span class="stat-detail">{{ coachingHours(statistics()!.record.coachingSeconds) }} coaching</span>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Team Sessions</span>
+          <strong>{{ statistics()!.team.completedSessions }}</strong>
+          <span class="stat-detail">{{ coachingHours(statistics()!.team.coachingSeconds) }} coaching</span>
+        </article>
+      </div>
+      <div class="overall-stats" aria-label="Overall statistics">
+        <div><strong>{{ statistics()!.overall.completedSessions }}</strong><span>Completed sessions</span></div>
+        <div><strong>{{ coachingHours(statistics()!.overall.coachingSeconds) }}</strong><span>Coaching hours</span></div>
+        <div><strong>{{ statistics()!.overall.notesAdded }}</strong><span>Notes added</span></div>
+        <div><strong>{{ statistics()!.overall.flagsCreated }}</strong><span>Flags created</span></div>
+      </div>
+    }
+  </section>
+
+  <section class="panel hud-frame">
+    <div class="panel-heading">
+      <p class="panel-title">Un-Ready</p>
+    </div>
+    <p class="panel-desc">Waiting for the student to upload the video</p>
+
+    @if (unreadySessions().length === 0) {
+      <p class="empty-inline">Nothing here yet</p>
+    } @else {
+      <div class="session-table" aria-label="Un-Ready sessions">
+        @for (session of unreadySessions(); track session.sessionId) {
+          <article class="session-row unready-row">
+            <div class="unready-details">
+              <span class="name-cell">Waiting for the student to upload the video</span>
+              <span class="muted">{{ createdLabel(session.createdAt) }}</span>
+            </div>
+            <button
+              type="button"
+              class="discard-btn"
+              [disabled]="cancellingSessionId() !== null"
+              (click)="requestCancelSession(session.sessionId)"
+            >
+              Cancel
+            </button>
+          </article>
+        }
+      </div>
+    }
+  </section>
+
+  <section class="panel hud-frame">
+    <div class="panel-heading">
+      <p class="panel-title">Ready</p>
+    </div>
+    <p class="panel-desc">Video uploaded, ready for you to start</p>
+
+    @if (readySessions().length === 0) {
+      <p class="empty-inline">Nothing here yet</p>
+    } @else {
+      <div class="session-table" aria-label="Ready sessions">
+        @for (session of readySessions(); track session.sessionId) {
+          <article class="session-row ready-row">
+            <div class="ready-details">
+              <span class="name-cell">{{ session.playerName || 'Student' }}</span>
+              <span class="muted">{{ uploadedLabel(session.videoUploadedAt) }}</span>
+              @if (formatDuration(session.durationSeconds); as duration) {
+                <span class="muted">Duration {{ duration }}</span>
+              }
+            </div>
+            <button
+              type="button"
+              class="cta-button"
+              [disabled]="startingSessionId() !== null"
+              (click)="startSession(session.sessionId)"
+            >
+              {{ startingSessionId() === session.sessionId ? 'Starting…' : 'Start' }}
+            </button>
+          </article>
+        }
+      </div>
+    }
+  </section>
+
+  <section class="panel hud-frame">
+    <div class="panel-heading">
+      <p class="panel-eyebrow">History</p>
+      <p class="panel-title">Recent Sessions</p>
+    </div>
+    <p class="panel-desc">Completed session history — view only.</p>
+
+    @if (recentSessions().length === 0) {
+      <p class="empty-inline">No completed sessions yet.</p>
+    } @else {
+      <div class="session-table" role="table" aria-label="Recent sessions">
+        <div class="session-head recent-grid" role="row">
+          <span role="columnheader">Player</span>
+          <span role="columnheader">Type</span>
+          <span role="columnheader">Date</span>
+          <span role="columnheader">Duration</span>
+          <span role="columnheader">Notes</span>
+          <span role="columnheader">Flags</span>
+        </div>
+        @for (session of recentSessions(); track session.sessionId) {
+          <div class="session-row recent-grid" role="row">
+            <span role="cell" class="name-cell">{{ session.playerName }}</span>
+            <span role="cell">{{ sessionTypeLabel(session.sessionType) }}</span>
+            <span role="cell">{{ formatDate(session.createdAt) }}</span>
+            <span role="cell">{{ historyDuration(session.durationSeconds) }}</span>
+            <span role="cell">{{ countLabel(session.noteCount, 'note', 'notes') }}</span>
+            <span role="cell">{{ countLabel(session.flagCount, 'flag', 'flags') }}</span>
+          </div>
+        }
+      </div>
+      @if (recentSessionCount() > recentPageSize()) {
+        <nav class="pagination" aria-label="Recent sessions pages">
+          <button
+            type="button"
+            class="page-control"
+            (click)="goToRecentPage(recentPage() - 1)"
+            [disabled]="recentPage() === 1 || loading()"
+          >
+            Previous
+          </button>
+          @for (page of visibleRecentPages(); track page) {
+            <button
+              type="button"
+              class="page-number"
+              [class.current-page]="page === recentPage()"
+              [attr.aria-current]="page === recentPage() ? 'page' : null"
+              (click)="goToRecentPage(page)"
+              [disabled]="loading()"
+            >
+              {{ page }}
+            </button>
+          }
+          <button
+            type="button"
+            class="page-control"
+            (click)="goToRecentPage(recentPage() + 1)"
+            [disabled]="recentPage() === totalRecentPages() || loading()"
+          >
+            Next
+          </button>
+        </nav>
+      }
+    }
+  </section>
+}
+
+@if (cancelSessionId()) {
+  <div
+    class="session-confirm-overlay"
+    role="presentation"
+    (click)="closeCancelDialog()"
+  >
+    <div
+      class="session-confirm-dialog hud-frame"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="cancel-pending-title"
+      (click)="$event.stopPropagation()"
+    >
+      <p id="cancel-pending-title" class="confirm-title">Cancel this session?</p>
+      <p class="confirm-desc">
+        The upload link you shared will stop working and this session will be removed. This can't
+        be undone.
+      </p>
+      @if (cancelError()) {
+        <p class="cancel-error" role="alert">{{ cancelError() }}</p>
+      }
+      <div class="confirm-actions">
+        <button
+          type="button"
+          class="btn-end"
+          [disabled]="cancellingSessionId() !== null"
+          (click)="confirmCancelSession()"
+        >
+          {{ cancellingSessionId() ? 'Canceling…' : 'Yes, cancel session' }}
+        </button>
+        <button
+          type="button"
+          class="btn-cancel"
+          [disabled]="cancellingSessionId() !== null"
+          (click)="closeCancelDialog()"
+        >
+          Keep session
+        </button>
+      </div>
+    </div>
+  </div>
+}

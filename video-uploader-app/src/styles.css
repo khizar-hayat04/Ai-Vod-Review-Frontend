@@ -40,6 +40,33 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+app-live-watch .youtube-cover {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+app-live-watch .youtube-cover .live-stream-host {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  overflow: hidden !important;
+}
+
+app-live-watch .youtube-cover iframe {
+  display: block !important;
+  position: absolute !important;
+  border: 0 !important;
+}
+
+app-live-watch .live-stream-host iframe:fullscreen {
+  width: 100% !important;
+  height: 100% !important;
+  inset: 0 !important;
+  transform: none !important;
+}
+
 h1,
 h2,
 h3 {
@@ -236,7 +263,20 @@ textarea:focus {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-start;
   gap: 0.75rem 1rem;
+}
+
+.file-pick-actions > button {
+  box-sizing: border-box;
+  flex: 0 0 10rem;
+  width: 10rem;
+  height: 4rem;
+  min-height: 4rem;
+  margin: 0;
+  padding: 0.65rem 0.75rem;
+  line-height: 1.2;
+  text-align: center;
 }
 
 .file-pick-btn {
@@ -259,7 +299,7 @@ textarea:focus {
 }
 
 .file-pick-actions .cta-button {
-  flex: 0 0 auto;
+  font-size: 0.95rem;
 }
 
 .file-pick-stop,
@@ -375,4 +415,41 @@ textarea:focus {
   textarea {
     transition: none;
   }
+}
+
+@media (max-width: 720px) {
+  .file-pick-actions {
+    justify-content: flex-start;
+  }
+
+  .file-pick-actions > button {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+  }
+}
+
+textarea {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Theme scrollbars — thin red thumb on a dark track, site-wide */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--accent-primary) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--accent-primary);
+  border-radius: 99px;
 }

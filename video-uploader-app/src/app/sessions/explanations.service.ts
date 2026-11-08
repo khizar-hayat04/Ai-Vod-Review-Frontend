@@ -6,7 +6,7 @@ export interface CreateExplanationArgs {
   sessionId: string;
   videoTimestamp: number;
   durationSeconds: number;
-  audioUrl: string;
+  audioUrl?: string | null;
   drawEvents: ExplanationDrawEventPayload[];
   /** Optional short label; null/empty stored as null. */
   title: string | null;
@@ -40,7 +40,7 @@ export class ExplanationsService {
       session_id: args.sessionId,
       video_timestamp: args.videoTimestamp,
       duration_seconds: args.durationSeconds,
-      audio_url: args.audioUrl,
+      audio_url: args.audioUrl ?? null,
       draw_events: args.drawEvents,
       title,
     };
@@ -78,5 +78,43 @@ export class ExplanationsService {
       throw new Error(detail || 'Failed to load explanations');
     }
     return (data as ExplanationRow[]) ?? [];
+  }
+
+  async updateExplanation(args: {
+    id: string;
+    sessionId: string;
+    drawEvents?: ExplanationDrawEventPayload[];
+    videoTimestamp?: number;
+    title?: string | null;
+  }): Promise<void> {
+    const patch: {
+      draw_events?: ExplanationDrawEventPayload[];
+      video_timestamp?: number;
+      title?: string | null;
+    } = {};
+    if (args.drawEvents !== undefined) patch.draw_events = args.drawEvents;
+    if (args.videoTimestamp !== undefined) patch.video_timestamp = args.videoTimestamp;
+    if (args.title !== undefined) patch.title = args.title?.trim() || null;
+    if (Object.keys(patch).length === 0) return;
+
+    const { error } = await this.supabase
+      .from('explanations')
+      .update(patch)
+      .eq('id', args.id)
+      .eq('session_id', args.sessionId);
+    if (error) {
+      console.error('[explanations] updateExplanation failed', error);
+      throw error;
+    }
+  }
+
+  async deleteExplanation(id: string, sessionId?: string): Promise<void> {
+    let request = this.supabase.from('explanations').delete().eq('id', id);
+    if (sessionId) request = request.eq('session_id', sessionId);
+    const { error } = await request;
+    if (error) {
+      console.error('[explanations] deleteExplanation failed', error);
+      throw error;
+    }
   }
 }

@@ -1,5 +1,6 @@
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { RouterLink } from '@angular/router';
 import { AuthService } from '../auth/auth.service';
 import { errorMessage } from '../supabase/supabase-error';
 import { PlayerAcceptedTeam } from '../teams/team.model';
@@ -8,7 +9,7 @@ import { TeamsService } from '../teams/teams.service';
 @Component({
   selector: 'app-player-teams',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, RouterLink],
   template: `
     @if (loading()) {
       <p class="status-line">Loading teams…</p>
@@ -28,12 +29,18 @@ import { TeamsService } from '../teams/teams.service';
     } @else {
       <ul class="team-list">
         @for (team of teams(); track team.teamId) {
-          <li class="team-row hud-frame">
-            <span class="avatar" aria-hidden="true">{{ initial(team.teamName) }}</span>
-            <div>
-              <h2 class="team-name">{{ team.teamName }}</h2>
-              <p class="meta">Coach {{ team.coachDisplayName }}</p>
-            </div>
+          <li>
+            <a
+              class="team-row hud-frame"
+              [routerLink]="['/workspace/teams', team.teamId]"
+            >
+              <span class="avatar" aria-hidden="true">{{ initial(team.teamName) }}</span>
+              <div class="team-row-copy">
+                <h2 class="team-name">{{ team.teamName }}</h2>
+                <p class="meta">Coach {{ team.coachDisplayName }}</p>
+              </div>
+              <span class="team-open-hint">Roster →</span>
+            </a>
           </li>
         }
       </ul>
@@ -61,7 +68,26 @@ import { TeamsService } from '../teams/teams.service';
       margin-bottom: 0.75rem;
     }
     .team-list { list-style: none; margin: 0; padding: 0; }
-    .team-row { display: flex; align-items: center; gap: 0.75rem; }
+    .team-row {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      text-decoration: none;
+      color: inherit;
+      cursor: pointer;
+    }
+    .team-row:hover .team-name,
+    .team-row:hover .team-open-hint {
+      color: var(--text-primary);
+    }
+    .team-row-copy { flex: 1; min-width: 0; }
+    .team-open-hint {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+    }
     .avatar {
       width: 2.4rem; height: 2.4rem; display: grid; place-items: center;
       background: var(--text-primary); color: var(--bg-primary);

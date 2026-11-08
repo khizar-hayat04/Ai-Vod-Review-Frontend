@@ -18,6 +18,7 @@ import {
   isTeamInvitePayload,
   isTeamResponsePayload,
   isTeamReviewStartedPayload,
+  SoloUploadReadyPayload,
 } from '../../notifications/notification.model';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { SessionsService } from '../../sessions/sessions.service';
@@ -32,8 +33,8 @@ import { WatchLaterService } from '../../watch-later/watch-later.service';
   styleUrl: './app-header.component.css',
 })
 export class AppHeaderComponent implements OnInit, OnDestroy {
-  /** Visual-only search field (workspace layout). */
-  @Input() showSearch = false;
+  /** Apply workspace header layout styling. */
+  @Input() isWorkspace = false;
   /** Show display name next to the avatar trigger. */
   @Input() showUserName = false;
   /** Show the header account avatar/menu. */
@@ -277,6 +278,25 @@ export class AppHeaderComponent implements OnInit, OnDestroy {
     await this.router.navigate(['/session', n.payload.session_id, 'watch']);
   }
 
+  async openSoloUploadSessions(n: AppNotification): Promise<void> {
+    if (!this.isSoloUploadReady(n)) return;
+    this.closeBell();
+    const userId = this.auth.user()?.id;
+    if (userId && !n.readAt) {
+      try {
+        await this.notificationsApi.markRead(n.id, userId);
+        const readAt = new Date().toISOString();
+        this.notifications.update((list) =>
+          list.map((row) => (row.id === n.id ? { ...row, readAt } : row))
+        );
+        await this.refreshUnread();
+      } catch (err) {
+        console.warn('[header] mark solo upload notification read failed', err);
+      }
+    }
+    await this.router.navigate(['/workspace/sessions']);
+  }
+
   async joinTeamReviewSession(n: AppNotification): Promise<void> {
     if (!isTeamReviewStartedPayload(n.payload)) return;
     const userId = this.auth.user()?.id;
@@ -296,6 +316,8 @@ export class AppHeaderComponent implements OnInit, OnDestroy {
   onNotificationClick(n: AppNotification): void {
     if (this.isSoloReady(n)) {
       void this.openSoloReview(n);
+    } else if (this.isSoloUploadReady(n)) {
+      void this.openSoloUploadSessions(n);
     } else if (this.isTeamReviewStarted(n)) {
       void this.joinTeamReviewSession(n);
     }
@@ -313,7 +335,19 @@ export class AppHeaderComponent implements OnInit, OnDestroy {
     if (n.type === 'solo_review_ready' && isSoloReviewReadyPayload(n.payload)) {
       return `Your recorded review from Coach ${n.payload.coach_name} is ready!`;
     }
+    if (this.isSoloUploadReady(n)) {
+      return `${n.payload.student_name} uploaded their video. Your session is ready to start.`;
+    }
+    if (
+      n.type === 'solo_session_expired' &&
+      typeof (n.payload as { coach_name?: unknown }).coach_name === 'string'
+    ) {
+      return `${(n.payload as { coach_name: string }).coach_name} couldn't start reviewing your video within 48 hours, so the upload was removed. You can send it again if you'd like.`;
+    }
     if (n.type === 'team_review_started' && isTeamReviewStartedPayload(n.payload)) {
+      if (n.payload.live_watch_upload) {
+        return `Coach ${n.payload.coach_name} uploaded gameplay for your team's live-watch session — join to review`;
+      }
       return `Coach ${n.payload.coach_name} started a Team VOD review session — join now`;
     }
     return 'Notification';
@@ -329,6 +363,14 @@ export class AppHeaderComponent implements OnInit, OnDestroy {
 
   isTeamReviewStarted(n: AppNotification): boolean {
     return n.type === 'team_review_started' && isTeamReviewStartedPayload(n.payload);
+  }
+
+  isSoloUploadReady(n: AppNotification): n is AppNotification & { payload: SoloUploadReadyPayload } {
+    return (
+      n.type === 'solo_upload_ready' &&
+      typeof (n.payload as Partial<SoloUploadReadyPayload>).session_id === 'string' &&
+      typeof (n.payload as Partial<SoloUploadReadyPayload>).student_name === 'string'
+    );
   }
 
   inviteResolved(n: AppNotification): 'accepted' | 'declined' | null {

@@ -105,6 +105,23 @@
   min-width: 0;
 }
 
+.sidebar-badge {
+  flex: 0 0 auto;
+  margin-left: auto;
+  min-width: 1.1rem;
+  height: 1.1rem;
+  padding: 0 0.3rem;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--accent-primary, #dc2626);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
 .sidebar-link:hover {
   color: var(--text-primary);
   border-color: var(--border-subtle);

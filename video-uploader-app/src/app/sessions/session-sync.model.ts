@@ -28,6 +28,8 @@ export type SessionSyncEvent =
       category: FlagCategorySync;
       text: string | null;
       kind: 'note' | 'flag';
+      playerId?: string | null;
+      playerName?: string | null;
       /** Past sessions (oldest-first numbers) where a similar mistake was logged. */
       priorSessions?: { sessionNumber: number }[];
     }
@@ -42,5 +44,17 @@ export type SessionSyncEvent =
       id: string;
       video_timestamp: number;
     }
-  /** stream_review: which screen feed is the shared main view. */
-  | { type: 'feed_select'; feed: 'coach' | 'player' };
+  /** stream_review / team_review: which screen feed is the shared main view (sharer userId). */
+  | { type: 'feed_select'; feed: string }
+  /** Team Review: coach toggled a player's draw/stream permissions. */
+  | {
+      type: 'participant_permissions';
+      playerId: string;
+      canStream: boolean;
+      canDraw: boolean;
+    }
+  /** Team Review: coach kicked a player — client should leave the watch page. */
+  | {
+      type: 'participant_kicked';
+      playerId: string;
+    };

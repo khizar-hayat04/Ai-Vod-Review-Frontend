@@ -7,7 +7,19 @@
   </section>
 
   <section class="guest-panel">
-    <ng-container *ngIf="uploadState !== 'done' && sessionId">
+    <p *ngIf="sessionId && uploadLinkStatus === 'checking'" class="status-label">
+      Checking upload link…
+    </p>
+
+    <p *ngIf="sessionId && uploadLinkStatus === 'inactive'" class="error-message">
+      {{ errorMessage || 'This upload link is no longer active.' }}
+    </p>
+
+    <p *ngIf="sessionId && uploadLinkStatus === 'error'" class="error-message">
+      {{ errorMessage }}
+    </p>
+
+    <ng-container *ngIf="uploadState !== 'done' && sessionId && uploadLinkStatus === 'active'">
       <div class="file-pick">
           <input
             #fileInput
@@ -51,7 +63,7 @@
                 (click)="upload()"
                 [disabled]="!selectedFile"
               >
-                {{ uploadState === 'paused' ? 'Resume upload' : 'Upload' }}
+                {{ uploadState === 'paused' ? 'Resume' : 'Upload' }}
               </button>
               <button
                 *ngIf="selectedFile || uploadState === 'error' || uploadState === 'paused'"

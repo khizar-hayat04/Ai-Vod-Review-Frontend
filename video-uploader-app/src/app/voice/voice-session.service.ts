@@ -5,10 +5,21 @@ import DailyIframe, {
   DailyEventObjectParticipantLeft,
   DailyEventObjectTrack,
   DailyEventObjectParticipants,
+  DailyParticipantPermissionsCanSendValues,
 } from '@daily-co/daily-js';
 import { API_BASE_URL } from '../api.config';
 import { VOICE_ENABLED } from './voice.config';
 
+/** One currently-active screen-share track (local or remote). */
+export interface ActiveScreenShare {
+  /** App profile userId when known; otherwise `daily:{session_id}`. */
+  userId: string;
+  dailySessionId: string;
+  displayName: string;
+  role: 'coach' | 'player';
+  stream: MediaStream;
+  local: boolean;
+}
 /**
  * Shared Daily.co voice session for live host/player calls.
  * API key stays on Flask — this service only joins room URLs returned by the backend.
@@ -34,6 +45,8 @@ export class VoiceSessionService {
   readonly isJoined = signal(false);
   /** True when local mic is muted (not sending audio). */
   readonly micMuted = signal(true);
+  /** App userIds the coach has force-muted this call (presence-card overlay). */
+  readonly forceMutedUserIds = signal<ReadonlySet<string>>(new Set());
   /** Incoming remote participant volume (0–1). Default must not be 0. */
   readonly remoteVolume = signal(0.8);
   readonly joinError = signal<string | null>(null);
@@ -56,6 +69,8 @@ export class VoiceSessionService {
   readonly remoteCoachScreen = signal<MediaStream | null>(null);
   /** Remote player screen share, if that participant is sharing. */
   readonly remotePlayerScreen = signal<MediaStream | null>(null);
+  /** Every active screenVideo track for the dynamic multi-streamer switcher. */
+  readonly activeScreenShares = signal<ActiveScreenShare[]>([]);
   readonly screenShareError = signal<string | null>(null);
   /** Role this tab joined as — used to map local vs remote feeds. */
   readonly localRole = signal<'coach' | 'player' | null>(null);
@@ -71,6 +86,7 @@ export class VoiceSessionService {
   async joinSessionVoice(args: {
     sessionId: string;
     userName?: string;
+    userId?: string;
     role?: 'coach' | 'player';
   }): Promise<void> {
     const role = args.role ?? 'unknown';
@@ -102,31 +118,48 @@ export class VoiceSessionService {
     try {
       await this.logMicPermission(role);
 
-      const endpoint = `${API_BASE_URL}/sessions/${args.sessionId}/voice-room`;
-      console.log(`[voice:${role}] requesting room`, { endpoint, sessionId: args.sessionId });
+      if (!args.userId) {
+        throw new Error('userId is required to join voice');
+      }
+
+      const endpoint = `${API_BASE_URL}/sessions/${args.sessionId}/voice-token`;
+      console.log(`[voice:${role}] requesting meeting token`, {
+        endpoint,
+        sessionId: args.sessionId,
+        userId: args.userId,
+      });
 
       const resp = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user_id: args.userId,
+          user_name: args.userName || undefined,
+        }),
       });
       const body = (await resp.json().catch(() => ({}))) as {
         url?: string;
         name?: string;
+        token?: string;
         session_id?: string;
+        is_owner?: boolean;
+        role?: string;
         error?: string;
       };
 
-      console.log(`[voice:${role}] voice-room response`, {
+      console.log(`[voice:${role}] voice-token response`, {
         status: resp.status,
         sessionIdSent: args.sessionId,
         sessionIdReturned: body.session_id,
         roomName: body.name,
         roomUrl: body.url,
+        isOwner: body.is_owner,
+        hasToken: !!body.token,
         error: body.error,
       });
 
-      if (!resp.ok || !body.url) {
-        throw new Error(body.error || `Voice room request failed (${resp.status})`);
+      if (!resp.ok || !body.url || !body.token) {
+        throw new Error(body.error || `Voice token request failed (${resp.status})`);
       }
 
       if (body.session_id && body.session_id !== args.sessionId) {
@@ -138,7 +171,9 @@ export class VoiceSessionService {
 
       await this.joinRoom({
         url: body.url,
+        token: body.token,
         userName: args.userName,
+        userId: args.userId,
         role,
         sessionId: args.sessionId,
         roomName: body.name,
@@ -153,10 +188,12 @@ export class VoiceSessionService {
     }
   }
 
-  /** Create + join a public Daily room URL (no meeting token). */
+  /** Join a Daily room URL with a meeting token from /voice-token. */
   async joinRoom(args: {
     url: string;
+    token?: string;
     userName?: string;
+    userId?: string;
     role?: string;
     sessionId?: string;
     roomName?: string;
@@ -180,15 +217,17 @@ export class VoiceSessionService {
       sessionId: args.sessionId,
       roomName: args.roomName,
       userName: args.userName,
+      userId: args.userId,
+      hasToken: !!args.token,
     });
 
-    // Public rooms join with URL only — omit token entirely.
     // startAudioOff: false → do NOT mute local mic by default after join.
-    // userData.role lets the other side attribute screen-share tracks.
+    // userData carries role + app userId so coach presence cards can map to Daily participants.
     const joinOpts: {
       url: string;
+      token?: string;
       userName?: string;
-      userData?: { role: string };
+      userData?: { role: string; userId?: string };
       startVideoOff: boolean;
       startAudioOff: boolean;
     } = {
@@ -196,14 +235,24 @@ export class VoiceSessionService {
       startVideoOff: true,
       startAudioOff: false,
     };
+    if (args.token) {
+      joinOpts.token = args.token;
+    }
     if (args.userName) {
       joinOpts.userName = args.userName;
     }
     if (role === 'coach' || role === 'player') {
-      joinOpts.userData = { role };
+      joinOpts.userData = {
+        role,
+        ...(args.userId ? { userId: args.userId } : {}),
+      };
       this.localRole.set(role);
+      this.localUserId = args.userId?.trim() || null;
+      this.localUserName = args.userName?.trim() || null;
     } else {
       this.localRole.set(null);
+      this.localUserId = null;
+      this.localUserName = null;
     }
 
     try {
@@ -268,9 +317,15 @@ export class VoiceSessionService {
     this.remoteScreenStream.set(null);
     this.remoteCoachScreen.set(null);
     this.remotePlayerScreen.set(null);
+    this.activeScreenShares.set([]);
     this.screenShareError.set(null);
     this.localRole.set(null);
+    this.localUserId = null;
+    this.localUserName = null;
     this.sessionIdToRole.clear();
+    this.userIdToDailySessionId.clear();
+    this.screenAllowedUserIds.clear();
+    this.forceMutedUserIds.set(new Set());
     if (!call) return;
     try {
       await call.leave();
@@ -303,6 +358,122 @@ export class VoiceSessionService {
     this.setLocalAudio(nextEnabled);
     // Mic click is a user gesture — retry remote audio play if autoplay blocked it.
     this.unlockRemoteAudio();
+  }
+
+  /** Resolve Daily participant session_id for an app profile userId. */
+  findDailySessionIdForUser(userId: string): string | null {
+    const mapped = this.userIdToDailySessionId.get(userId);
+    if (mapped) return mapped;
+    const call = this.call;
+    if (!call) return null;
+    const parts = call.participants() || {};
+    for (const p of Object.values(parts)) {
+      if (!p || p.local) continue;
+      const uid = this.userIdFromUserData(p.userData);
+      if (uid === userId && p.session_id) {
+        this.userIdToDailySessionId.set(userId, p.session_id);
+        return p.session_id;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Coach-only: eject a remote player from the Daily call.
+   * Uses updateParticipant(..., { eject: true }) per Daily docs.
+   */
+  ejectRemoteParticipant(userId: string): void {
+    const call = this.call;
+    if (!call || !this.isJoined()) {
+      throw new Error('Not connected to the live call.');
+    }
+    const dailySessionId = this.findDailySessionIdForUser(userId);
+    if (!dailySessionId) {
+      throw new Error('That player is not in the voice call yet.');
+    }
+    call.updateParticipant(dailySessionId, { eject: true });
+    this.userIdToDailySessionId.delete(userId);
+    this.clearForceMuted(userId);
+  }
+
+  /**
+   * Coach-only: force-mute a remote player (setAudio false + strip audio from canSend).
+   * Keeps screenVideo in canSend when "Allow to Stream" is granted.
+   * Player may unmute themselves later — expected Daily behavior.
+   */
+  forceMuteRemoteParticipant(userId: string): void {
+    const call = this.call;
+    if (!call || !this.isJoined()) {
+      throw new Error('Not connected to the live call.');
+    }
+    const dailySessionId = this.findDailySessionIdForUser(userId);
+    if (!dailySessionId) {
+      throw new Error('That player is not in the voice call yet.');
+    }
+    call.updateParticipant(dailySessionId, {
+      setAudio: false,
+      updatePermissions: {
+        canSend: this.buildCanSendList(userId, { audio: false }),
+      },
+    });
+    this.forceMutedUserIds.update((prev) => {
+      const next = new Set(prev);
+      next.add(userId);
+      return next;
+    });
+  }
+
+  /**
+   * Coach-only: grant or revoke Daily screen-share send permission (`screenVideo`).
+   * Revoking also stops an in-progress remote share.
+   */
+  setRemoteScreenSendAllowed(userId: string, allowed: boolean): void {
+    const call = this.call;
+    if (!call || !this.isJoined()) return;
+    const dailySessionId = this.findDailySessionIdForUser(userId);
+    if (!dailySessionId) return;
+
+    if (allowed) {
+      this.screenAllowedUserIds.add(userId);
+    } else {
+      this.screenAllowedUserIds.delete(userId);
+    }
+
+    const audioAllowed = !this.forceMutedUserIds().has(userId);
+    const update: {
+      updatePermissions: { canSend: DailyParticipantPermissionsCanSendValues[] };
+      setScreenShare?: false;
+    } = {
+      updatePermissions: {
+        canSend: this.buildCanSendList(userId, { audio: audioAllowed }),
+      },
+    };
+    if (!allowed) {
+      update.setScreenShare = false;
+    }
+    call.updateParticipant(dailySessionId, update);
+  }
+
+  private clearForceMuted(userId: string): void {
+    if (!this.forceMutedUserIds().has(userId)) return;
+    this.forceMutedUserIds.update((prev) => {
+      const next = new Set(prev);
+      next.delete(userId);
+      return next;
+    });
+  }
+
+  /** Build Daily canSend list from screen-allow + optional audio flag. */
+  private buildCanSendList(
+    userId: string,
+    opts: { audio: boolean }
+  ): DailyParticipantPermissionsCanSendValues[] {
+    const canSend: DailyParticipantPermissionsCanSendValues[] = [];
+    if (opts.audio) canSend.push('audio');
+    if (this.screenAllowedUserIds.has(userId)) {
+      canSend.push('screenVideo', 'screenAudio');
+    }
+    return canSend;
   }
 
   /**
@@ -340,11 +511,16 @@ export class VoiceSessionService {
     }
     this.isScreenSharing.set(false);
     this.localScreenStream.set(null);
+    this.removeActiveShareByLocal();
+  }
+
+  /** Screen MediaStream for a sharer feed id (app userId or daily:…). */
+  screenStreamForUser(userId: string): MediaStream | null {
+    return this.activeScreenShares().find((s) => s.userId === userId)?.stream ?? null;
   }
 
   /**
-   * Screen feed for a role from this client's point of view:
-   * local role → localScreenStream; otherwise the matching remote stream.
+   * Screen feed for a role (first match). Prefer screenStreamForUser for multi-player.
    */
   screenStreamForRole(role: 'coach' | 'player'): MediaStream | null {
     if (this.localRole() === role) {
@@ -356,6 +532,10 @@ export class VoiceSessionService {
   /** True if that role currently has an active screen-share video track. */
   isRoleSharing(role: 'coach' | 'player'): boolean {
     return this.screenStreamForRole(role) != null;
+  }
+
+  isUserSharing(userId: string): boolean {
+    return this.screenStreamForUser(userId) != null;
   }
 
   /** Local mic track from the Daily call (for stream_review recording mix). */
@@ -408,17 +588,18 @@ export class VoiceSessionService {
         this.attachRemoteAudioTrack(track, participant.session_id || key);
       }
 
-      this.rememberParticipantRole(participant);
+      this.rememberParticipantIdentity(participant);
       const screenTrack = participant.tracks?.screenVideo?.persistentTrack
         ?? participant.tracks?.screenVideo?.track
         ?? null;
       if (screenTrack && screenTrack.kind === 'video') {
-        const role = this.resolveRemoteRole(participant);
         console.log(`[voice:${this.roleTag}] attaching in-progress remote screen share`, {
-          role,
+          session_id: participant.session_id || key,
         });
         this.zone.run(() => {
-          this.setRemoteScreenForRole(role, new MediaStream([screenTrack]));
+          this.upsertActiveShare(
+            this.buildRemoteShare(participant, new MediaStream([screenTrack]))
+          );
         });
       }
     }
@@ -523,12 +704,18 @@ export class VoiceSessionService {
   private roleTag = 'unknown';
   /** Daily session_id → role, for dual screen-share attribution. */
   private readonly sessionIdToRole = new Map<string, 'coach' | 'player'>();
+  /** App profile userId → Daily participant session_id. */
+  private readonly userIdToDailySessionId = new Map<string, string>();
+  /** App userIds currently allowed to send screenVideo (coach-granted). */
+  private readonly screenAllowedUserIds = new Set<string>();
+  private localUserId: string | null = null;
+  private localUserName: string | null = null;
 
   private readonly onParticipantUpdated = (ev: DailyEventObjectParticipant) => {
     if (ev.participant?.local) {
       this.syncMicFromCall();
     }
-    this.rememberParticipantRole(ev.participant);
+    this.rememberParticipantIdentity(ev.participant);
   };
 
   private readonly onParticipantJoined = (ev: DailyEventObjectParticipant) => {
@@ -539,7 +726,7 @@ export class VoiceSessionService {
       userData: ev.participant?.userData,
       participant: ev.participant,
     });
-    this.rememberParticipantRole(ev.participant);
+    this.rememberParticipantIdentity(ev.participant);
   };
 
   private readonly onParticipantLeft = (ev: DailyEventObjectParticipantLeft) => {
@@ -551,11 +738,22 @@ export class VoiceSessionService {
     const key = ev.participant?.session_id;
     if (key) {
       this.removeRemoteAudio(key);
-      const role = this.sessionIdToRole.get(key);
       this.sessionIdToRole.delete(key);
-      if (role) {
-        this.zone.run(() => this.clearRemoteScreenForRole(role));
+      const userId = this.userIdFromUserData(ev.participant?.userData);
+      if (userId) {
+        this.userIdToDailySessionId.delete(userId);
+        this.clearForceMuted(userId);
+        this.screenAllowedUserIds.delete(userId);
+      } else {
+        for (const [uid, sid] of [...this.userIdToDailySessionId.entries()]) {
+          if (sid === key) {
+            this.userIdToDailySessionId.delete(uid);
+            this.clearForceMuted(uid);
+            this.screenAllowedUserIds.delete(uid);
+          }
+        }
       }
+      this.zone.run(() => this.removeActiveShareByDailySessionId(key));
     }
   };
 
@@ -564,17 +762,21 @@ export class VoiceSessionService {
       this.zone.run(() => {
         if (ev.participant?.local) {
           this.isScreenSharing.set(true);
-          this.localScreenStream.set(ev.track ? new MediaStream([ev.track]) : null);
+          const stream = ev.track ? new MediaStream([ev.track]) : null;
+          this.localScreenStream.set(stream);
+          if (stream) {
+            this.upsertActiveShare(this.buildLocalShare(stream, ev.participant?.session_id));
+          }
           return;
         }
-        const role = this.resolveRemoteRole(ev.participant);
         console.log(`[voice:${this.roleTag}] remote screen share started`, {
           from: ev.participant?.user_name || ev.participant?.session_id,
-          role,
           trackId: ev.track?.id,
         });
         const stream = ev.track ? new MediaStream([ev.track]) : null;
-        this.setRemoteScreenForRole(role, stream);
+        if (stream && ev.participant) {
+          this.upsertActiveShare(this.buildRemoteShare(ev.participant, stream));
+        }
       });
       return;
     }
@@ -594,10 +796,12 @@ export class VoiceSessionService {
         if (ev.participant?.local) {
           this.isScreenSharing.set(false);
           this.localScreenStream.set(null);
-        } else {
-          const role = this.resolveRemoteRole(ev.participant);
-          console.log(`[voice:${this.roleTag}] remote screen share stopped`, { role });
-          this.clearRemoteScreenForRole(role);
+          this.removeActiveShareByLocal();
+        } else if (ev.participant?.session_id) {
+          console.log(`[voice:${this.roleTag}] remote screen share stopped`, {
+            session_id: ev.participant.session_id,
+          });
+          this.removeActiveShareByDailySessionId(ev.participant.session_id);
         }
       });
       return;
@@ -620,6 +824,7 @@ export class VoiceSessionService {
     this.zone.run(() => {
       this.isScreenSharing.set(false);
       this.localScreenStream.set(null);
+      this.removeActiveShareByLocal();
     });
   };
 
@@ -629,10 +834,11 @@ export class VoiceSessionService {
     this.zone.run(() => {
       this.isScreenSharing.set(false);
       this.localScreenStream.set(null);
+      this.removeActiveShareByLocal();
     });
   };
 
-  private rememberParticipantRole(
+  private rememberParticipantIdentity(
     participant: { session_id?: string; local?: boolean; userData?: unknown } | undefined
   ): void {
     if (!participant || participant.local || !participant.session_id) return;
@@ -640,6 +846,16 @@ export class VoiceSessionService {
     if (role) {
       this.sessionIdToRole.set(participant.session_id, role);
     }
+    const userId = this.userIdFromUserData(participant.userData);
+    if (userId) {
+      this.userIdToDailySessionId.set(userId, participant.session_id);
+    }
+  }
+
+  private userIdFromUserData(userData: unknown): string | null {
+    if (!userData || typeof userData !== 'object') return null;
+    const userId = (userData as { userId?: string }).userId;
+    return typeof userId === 'string' && userId.trim() ? userId.trim() : null;
   }
 
   private roleFromUserData(userData: unknown): 'coach' | 'player' | null {
@@ -666,26 +882,92 @@ export class VoiceSessionService {
     return this.localRole() === 'coach' ? 'player' : 'coach';
   }
 
-  private setRemoteScreenForRole(
-    role: 'coach' | 'player',
-    stream: MediaStream | null
-  ): void {
-    if (role === 'coach') {
-      this.remoteCoachScreen.set(stream);
-    } else {
-      this.remotePlayerScreen.set(stream);
-    }
-    this.syncLegacyRemoteScreenStream();
+  private feedIdForParticipant(participant: {
+    session_id?: string;
+    userData?: unknown;
+  }): string {
+    const userId = this.userIdFromUserData(participant.userData);
+    if (userId) return userId;
+    if (participant.session_id) return `daily:${participant.session_id}`;
+    return `daily:unknown-${Date.now()}`;
   }
 
-  private clearRemoteScreenForRole(role: 'coach' | 'player'): void {
-    this.setRemoteScreenForRole(role, null);
+  private buildLocalShare(
+    stream: MediaStream,
+    dailySessionId?: string
+  ): ActiveScreenShare {
+    const sid =
+      dailySessionId ||
+      this.call?.participants()?.local?.session_id ||
+      'local';
+    const role = this.localRole() ?? 'coach';
+    const userId =
+      this.localUserId ||
+      (role === 'coach' ? 'role:coach' : 'role:player');
+    return {
+      userId,
+      dailySessionId: sid,
+      displayName: this.localUserName || (role === 'coach' ? 'Coach' : 'Player'),
+      role,
+      stream,
+      local: true,
+    };
   }
 
-  private syncLegacyRemoteScreenStream(): void {
-    this.remoteScreenStream.set(
-      this.remoteCoachScreen() ?? this.remotePlayerScreen() ?? null
+  private buildRemoteShare(
+    participant: {
+      session_id?: string;
+      user_name?: string;
+      userData?: unknown;
+    },
+    stream: MediaStream
+  ): ActiveScreenShare {
+    this.rememberParticipantIdentity(participant);
+    const role = this.resolveRemoteRole(participant);
+    const userId = this.feedIdForParticipant(participant);
+    return {
+      userId,
+      dailySessionId: participant.session_id || userId,
+      displayName: participant.user_name?.trim() || (role === 'coach' ? 'Coach' : 'Player'),
+      role,
+      stream,
+      local: false,
+    };
+  }
+
+  private upsertActiveShare(share: ActiveScreenShare): void {
+    this.activeScreenShares.update((prev) => {
+      const without = prev.filter(
+        (s) =>
+          s.userId !== share.userId && s.dailySessionId !== share.dailySessionId
+      );
+      return [...without, share];
+    });
+    this.syncLegacyRoleScreens();
+  }
+
+  private removeActiveShareByDailySessionId(dailySessionId: string): void {
+    this.activeScreenShares.update((prev) =>
+      prev.filter((s) => s.dailySessionId !== dailySessionId)
     );
+    this.syncLegacyRoleScreens();
+  }
+
+  private removeActiveShareByLocal(): void {
+    this.activeScreenShares.update((prev) => prev.filter((s) => !s.local));
+    this.syncLegacyRoleScreens();
+  }
+
+  /** Keep role-keyed + legacy PiP streams in sync with activeScreenShares. */
+  private syncLegacyRoleScreens(): void {
+    const shares = this.activeScreenShares();
+    const remoteCoach =
+      shares.find((s) => !s.local && s.role === 'coach')?.stream ?? null;
+    const remotePlayer =
+      shares.find((s) => !s.local && s.role === 'player')?.stream ?? null;
+    this.remoteCoachScreen.set(remoteCoach);
+    this.remotePlayerScreen.set(remotePlayer);
+    this.remoteScreenStream.set(remoteCoach ?? remotePlayer ?? null);
   }
 
   private readonly onJoinedMeeting = (ev?: DailyEventObjectParticipants) => {
@@ -712,8 +994,12 @@ export class VoiceSessionService {
       this.remoteScreenStream.set(null);
       this.remoteCoachScreen.set(null);
       this.remotePlayerScreen.set(null);
+      this.activeScreenShares.set([]);
       this.localRole.set(null);
+      this.localUserId = null;
+      this.localUserName = null;
       this.sessionIdToRole.clear();
+      this.screenAllowedUserIds.clear();
     });
     this.clearRemoteAudioElements();
   };

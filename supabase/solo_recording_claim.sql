@@ -6,7 +6,7 @@
 
 alter table public.sessions drop constraint if exists sessions_session_type_check;
 alter table public.sessions add constraint sessions_session_type_check
-  check (session_type in ('live', 'solo_recording', 'stream_review', 'team_review'));
+  check (session_type in ('live', 'solo_recording', 'stream_review', 'team_review', 'live_watch'));
 
 -- Allow authenticated users to SEE unclaimed recorded reviews ready for the player.
 drop policy if exists "sessions_select_unclaimed_solo_recording" on public.sessions;

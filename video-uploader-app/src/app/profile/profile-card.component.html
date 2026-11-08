@@ -88,13 +88,19 @@
     </section>
   }
 
-  @if ((profile.teams ?? []).length > 0) {
+  @if (profile.teams.length > 0) {
     <section class="card-section">
       <p class="section-label">Team</p>
       <ul class="team-badge-list">
         @for (team of profile.teams; track team.teamId) {
           <li class="team-badge-item">
-            Member of {{ team.teamName }}, coached by {{ team.coachDisplayName }}
+            @if (linkTeams) {
+              <a class="team-badge-link" [routerLink]="['/workspace/teams', team.teamId]">
+                Member of {{ team.teamName }}, coached by {{ team.coachDisplayName }}
+              </a>
+            } @else {
+              Member of {{ team.teamName }}, coached by {{ team.coachDisplayName }}
+            }
           </li>
         }
       </ul>

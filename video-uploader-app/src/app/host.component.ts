@@ -10,7 +10,7 @@ import {
   signal,
 } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { CommonModule } from '@angular/common';
 import { firstValueFrom } from 'rxjs';
 import { RealtimeChannel } from '@supabase/supabase-js';
@@ -21,8 +21,9 @@ import {
   SessionSyncService,
 } from './sessions/session-sync.service';
 import { ReviewSession, SessionStatus, SessionType } from './sessions/session.model';
-import { CoachTeamView } from './teams/team.model';
+import { CoachTeamView, TEAM_MAX_PLAYERS } from './teams/team.model';
 import { TeamsService } from './teams/teams.service';
+import { SupabaseService } from './supabase/supabase.service';
 import { API_BASE_URL } from './api.config';
 import { AppHeaderComponent } from './shared/app-header/app-header.component';
 import { SessionPresenceRosterComponent } from './session/session-presence-roster.component';
@@ -63,6 +64,7 @@ export class HostComponent implements OnInit, OnDestroy {
   private readonly sessions = inject(SessionsService);
   private readonly sessionSync = inject(SessionSyncService);
   private readonly teams = inject(TeamsService);
+  private readonly supabase = inject(SupabaseService).client;
   private readonly router = inject(Router);
 
   sessionId: string | null = null;
@@ -164,6 +166,21 @@ export class HostComponent implements OnInit, OnDestroy {
   private channel: RealtimeChannel | null = null;
   private waitingTickTimer: ReturnType<typeof setInterval> | null = null;
   private lobbyJoinedFor: string | null = null;
+  private pendingVisibleAutoStartSessionId: string | null = null;
+  private autoStartListenerAttached = false;
+  private autoStartInProgress = false;
+  private readonly onAutoStartVisibilityChange = (): void => {
+    if (
+      document.visibilityState !== 'visible' ||
+      !this.pendingVisibleAutoStartSessionId ||
+      this.autoStartInProgress
+    ) {
+      return;
+    }
+    const sessionId = this.pendingVisibleAutoStartSessionId;
+    this.removeAutoStartVisibilityListener();
+    void this.startUploadedSoloReview(sessionId);
+  };
   private soloResumable: ResumableUploadSession | null = null;
   private readonly resumableUploads = inject(ResumableUploadService);
   private readonly apiBaseUrl = API_BASE_URL;
@@ -185,6 +202,8 @@ export class HostComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy() {
+    this.removeAutoStartVisibilityListener();
+    this.pendingVisibleAutoStartSessionId = null;
     this.stopWaitingTick();
     if (this.copiedResetTimer) clearTimeout(this.copiedResetTimer);
     void this.soloResumable?.cancel();
@@ -209,6 +228,10 @@ export class HostComponent implements OnInit, OnDestroy {
     } catch (err) {
       console.warn('[host] copy link failed', err);
     }
+  }
+
+  goToWorkspace(): void {
+    void this.router.navigate(['/workspace']);
   }
 
   chooseLive(): void {
@@ -250,12 +273,11 @@ export class HostComponent implements OnInit, OnDestroy {
     try {
       const list = await this.teams.listCoachTeams(coachId);
       this.coachTeams.set(list);
-      this.hostStep.set(list.length > 0 ? 'choose-team-select' : 'choose-team-path');
+      this.hostStep.set('choose-team-select');
     } catch (err) {
       console.warn('[host] load coach teams failed', err);
-      // Fall back to ad-hoc path if teams can't load.
       this.coachTeams.set([]);
-      this.hostStep.set('choose-team-path');
+      this.hostStep.set('choose-team-select');
     } finally {
       this.coachTeamsLoading.set(false);
       this.cdr.markForCheck();
@@ -269,11 +291,45 @@ export class HostComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  selectAdHocTeamSession(): void {
-    this.selectedTeamId.set(null);
-    this.teamEntry.set(null);
-    this.hostStep.set('choose-team-path');
-    this.cdr.markForCheck();
+  goToCreateTeam(): void {
+    if (this.creating) return;
+    void this.router.navigate(['/workspace/teams'], { queryParams: { register: '1' } });
+  }
+
+  teamAvatars(team: CoachTeamView): Array<{ playerId: string; displayName: string; pending: boolean }> {
+    const accepted = team.members
+      .filter((m) => m.status === 'accepted')
+      .map((m) => ({ playerId: m.playerId, displayName: m.displayName, pending: false }));
+    const pending = team.members
+      .filter((m) => m.status === 'invited')
+      .map((m) => ({ playerId: m.playerId, displayName: m.displayName, pending: true }));
+    return [...accepted, ...pending].slice(0, TEAM_MAX_PLAYERS);
+  }
+
+  rosterSlots(team: CoachTeamView): Array<'accepted' | 'pending' | 'empty'> {
+    const slots: Array<'accepted' | 'pending' | 'empty'> = [];
+    const accepted = Math.min(TEAM_MAX_PLAYERS, team.acceptedCount);
+    const pending = Math.min(TEAM_MAX_PLAYERS - accepted, team.pendingCount);
+    for (let i = 0; i < accepted; i++) slots.push('accepted');
+    for (let i = 0; i < pending; i++) slots.push('pending');
+    while (slots.length < TEAM_MAX_PLAYERS) slots.push('empty');
+    return slots;
+  }
+
+  memberInitial(name: string): string {
+    const trimmed = name?.trim();
+    return trimmed ? trimmed.charAt(0).toUpperCase() : '?';
+  }
+
+  memberStatusLabel(team: CoachTeamView): string {
+    const parts: string[] = [];
+    if (team.acceptedCount) {
+      parts.push(`${team.acceptedCount} accepted`);
+    }
+    if (team.pendingCount) {
+      parts.push(`${team.pendingCount} pending`);
+    }
+    return parts.length ? parts.join(' · ') : 'No members yet';
   }
 
   chooseTeamUploadFromPc(): void {
@@ -332,11 +388,7 @@ export class HostComponent implements OnInit, OnDestroy {
 
   backToTeamSelect(): void {
     if (this.creating) return;
-    if (this.coachTeams().length > 0) {
-      this.hostStep.set('choose-team-select');
-    } else {
-      this.backToModeChoice();
-    }
+    this.hostStep.set('choose-team-select');
     this.teamEntry.set(null);
     this.errorMessage = '';
     this.cdr.markForCheck();
@@ -349,7 +401,7 @@ export class HostComponent implements OnInit, OnDestroy {
 
   chooseShareUploadLink(): void {
     this.soloEntry.set('share');
-    void this.createSession('solo_recording');
+    void this.createSession('solo_recording', { studentUploadRequested: true });
   }
 
   chooseUploadFromPc(): void {
@@ -552,7 +604,10 @@ export class HostComponent implements OnInit, OnDestroy {
     }
   }
 
-  async createSession(sessionType: SessionType): Promise<void> {
+  async createSession(
+    sessionType: SessionType,
+    options: { studentUploadRequested?: boolean } = {}
+  ): Promise<void> {
     const user = this.auth.user();
     if (!user) {
       this.errorMessage = 'You must be logged in to create a session.';
@@ -567,7 +622,9 @@ export class HostComponent implements OnInit, OnDestroy {
     try {
       let created: ReviewSession;
       try {
-        created = await this.sessions.createSession(user.id, sessionType);
+        created = await this.sessions.createSession(user.id, sessionType, {
+          studentUploadRequested: options.studentUploadRequested ?? false,
+        });
       } catch (err) {
         console.error('Failed to create session (database)', err);
         this.errorMessage = this.sessionCreateError(err, 'database');
@@ -577,7 +634,10 @@ export class HostComponent implements OnInit, OnDestroy {
 
       try {
         // Align Flask upload directory with the Supabase session id.
-        await this.registerSessionOnBackend(created.id);
+        await this.registerSessionOnBackend(
+          created.id,
+          options.studentUploadRequested ?? false
+        );
       } catch (err) {
         console.error('Failed to create session (backend)', err);
         this.errorMessage = this.sessionCreateError(err, 'backend');
@@ -683,6 +743,11 @@ export class HostComponent implements OnInit, OnDestroy {
   }
 
   private sessionCreateError(err: unknown, step: 'database' | 'backend' = 'backend'): string {
+    if (err instanceof HttpErrorResponse && err.status === 409) {
+      const body = err.error as { error?: unknown; message?: unknown } | null;
+      const message = body?.error ?? body?.message;
+      if (typeof message === 'string' && message.trim()) return message.trim();
+    }
     const detail = errorMessage(err, '');
     const where =
       step === 'database'
@@ -694,11 +759,29 @@ export class HostComponent implements OnInit, OnDestroy {
     return `Could not create a session. ${where}: ${detail}`;
   }
 
-  private async registerSessionOnBackend(sessionId: string): Promise<void> {
+  private async registerSessionOnBackend(
+    sessionId: string,
+    studentUploadRequested = false
+  ): Promise<void> {
+    let headers: HttpHeaders | undefined;
+    if (studentUploadRequested) {
+      const { data, error } = await this.supabase.auth.getSession();
+      if (error) throw error;
+      const accessToken = data.session?.access_token;
+      if (!accessToken) throw new Error('You must be signed in to create a share-upload session.');
+      headers = new HttpHeaders({ Authorization: `Bearer ${accessToken}` });
+    }
+
+    const requestOptions = headers ? { headers } : {};
     await firstValueFrom(
-      this.http.post<{ session_id: string }>(`${this.apiBaseUrl}/sessions`, {
-        session_id: sessionId,
-      })
+      this.http.post<{ session_id: string }>(
+        `${this.apiBaseUrl}/sessions`,
+        {
+          session_id: sessionId,
+          ...(studentUploadRequested ? { student_upload_requested: true } : {}),
+        },
+        requestOptions
+      )
     );
   }
 
@@ -807,8 +890,13 @@ export class HostComponent implements OnInit, OnDestroy {
       if (row) {
         this.session.set(row);
         if (row.status === 'live') {
-          await this.router.navigate(['/session', sessionId, 'host-live']);
-          return;
+          if (this.isStudentUploadSolo(row)) {
+            await this.requestUploadedSoloAutoStart(sessionId);
+            return;
+          } else {
+            await this.router.navigate(['/session', sessionId, 'host-live']);
+            return;
+          }
         }
         if (row.status === 'awaiting_coach_accept') {
           await this.enterIncomingLobby(row);
@@ -826,9 +914,13 @@ export class HostComponent implements OnInit, OnDestroy {
     this.channel = this.sessions.subscribeToSession(sessionId, (updated) => {
       this.session.set(updated);
       if (updated.status === 'live') {
-        void this.teardownLobby().then(() =>
-          this.router.navigate(['/session', sessionId, 'host-live'])
-        );
+        if (this.isStudentUploadSolo(updated)) {
+          void this.requestUploadedSoloAutoStart(sessionId);
+        } else {
+          void this.teardownLobby().then(() =>
+            this.router.navigate(['/session', sessionId, 'host-live'])
+          );
+        }
         return;
       }
       if (updated.status === 'awaiting_coach_accept') {
@@ -836,6 +928,50 @@ export class HostComponent implements OnInit, OnDestroy {
       }
       this.cdr.markForCheck();
     });
+  }
+
+  private isStudentUploadSolo(row: ReviewSession): boolean {
+    return row.session_type === 'solo_recording' && row.student_upload_requested === true;
+  }
+
+  private async requestUploadedSoloAutoStart(sessionId: string): Promise<void> {
+    if (this.pendingVisibleAutoStartSessionId === sessionId || this.autoStartInProgress) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      await this.startUploadedSoloReview(sessionId);
+      return;
+    }
+
+    this.pendingVisibleAutoStartSessionId = sessionId;
+    if (typeof document !== 'undefined' && !this.autoStartListenerAttached) {
+      document.addEventListener('visibilitychange', this.onAutoStartVisibilityChange);
+      this.autoStartListenerAttached = true;
+    }
+  }
+
+  private async startUploadedSoloReview(sessionId: string): Promise<void> {
+    if (this.autoStartInProgress) return;
+    this.autoStartInProgress = true;
+    try {
+      await this.teardownLobby();
+      const current = await this.sessions.getSession(sessionId);
+      if (!current || current.review_state?.startedAt) return;
+      this.session.set(current);
+      if (!this.isStudentUploadSolo(current) || current.status !== 'live') return;
+      await this.router.navigate(['/session', sessionId, 'host-live']);
+    } catch (err) {
+      console.error('[host] automatic solo review start failed', err);
+    } finally {
+      this.pendingVisibleAutoStartSessionId = null;
+      this.autoStartInProgress = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  private removeAutoStartVisibilityListener(): void {
+    if (typeof document !== 'undefined' && this.autoStartListenerAttached) {
+      document.removeEventListener('visibilitychange', this.onAutoStartVisibilityChange);
+    }
+    this.autoStartListenerAttached = false;
   }
 
   private async enterIncomingLobby(row: ReviewSession): Promise<void> {

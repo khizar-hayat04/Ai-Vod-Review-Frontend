@@ -141,6 +141,12 @@
   border-color: var(--border-strong);
 }
 
+.auth-form input[type='password']::-ms-reveal,
+.auth-form input[type='text']::-ms-reveal {
+  filter: invert(1) brightness(1.35) contrast(1.2);
+  opacity: 1;
+}
+
 .field-optional {
   color: var(--text-secondary);
   text-transform: none;

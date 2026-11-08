@@ -1,0 +1,83 @@
+@if (loading()) {
+  <p class="status-line">Loading roster…</p>
+} @else if (error()) {
+  <section class="panel hud-frame">
+    <p class="empty-title">Couldn't open team</p>
+    <p class="empty-desc">{{ error() }}</p>
+    <a routerLink="/workspace/teams" class="cta-button">Back to My Teams</a>
+  </section>
+} @else if (roster(); as team) {
+  <section class="roster-header">
+    <div class="title-row">
+      <span class="avatar" aria-hidden="true">{{ initial(team.teamName) }}</span>
+      <div>
+        <h1>{{ team.teamName }}</h1>
+        <p class="meta">Coach {{ team.coachDisplayName }}</p>
+      </div>
+    </div>
+
+    <a
+      class="ghost-btn header-all-teams"
+      routerLink="/workspace/teams"
+      aria-label="Back to my teams"
+    >
+      ← My Teams
+    </a>
+  </section>
+
+  @if (ownStats()?.linked) {
+    <section class="own-rank hud-frame" aria-label="Your Valorant rank">
+      @if (ownStats()?.rank; as rank) {
+        @if (rank.icon) {
+          <img
+            class="rank-icon"
+            [src]="rank.icon"
+            [alt]="rank.tier ?? 'Rank'"
+            crossorigin="anonymous"
+          />
+        }
+      }
+      <div>
+        <p class="rank-label">Your rank</p>
+        @if (ownHandle(); as handle) {
+          <p class="rank-handle">{{ handle }}</p>
+        }
+        @if (ownStats()?.rank; as rank) {
+          <p class="rank-tier">
+            {{ rank.tier ?? 'Unranked' }}
+            @if (formatRr(rank.rr)) {
+              <span class="rank-rr">{{ formatRr(rank.rr) }}</span>
+            }
+          </p>
+        } @else {
+          <p class="rank-tier">Rank unavailable</p>
+        }
+      </div>
+    </section>
+  }
+
+  <section class="panel hud-frame">
+    <div class="panel-heading">
+      <p class="panel-eyebrow">Roster</p>
+      <p class="panel-title">All Team Members</p>
+      <p class="panel-desc">{{ team.members.length }} accepted {{ team.members.length === 1 ? 'member' : 'members' }}</p>
+    </div>
+    <ul class="roster-list" aria-label="All accepted team members">
+      @for (member of team.members; track member.playerId) {
+        <li class="roster-row">
+          <span class="col-avatar" aria-hidden="true">{{
+            initial(member.displayName)
+          }}</span>
+          <p class="roster-name">
+            {{ member.displayName }}
+            @if (isSelf(member.playerId)) {
+              <span class="you-tag">You</span>
+            }
+          </p>
+        </li>
+      } @empty {
+        <li class="panel-desc">No accepted teammates yet.</li>
+      }
+    </ul>
+  </section>
+}

@@ -163,6 +163,24 @@
   list-style: none;
   margin: 0;
   padding: 0;
+  max-height: calc(10 * 3.05rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--accent-primary) transparent;
+}
+
+.session-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.session-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.session-list::-webkit-scrollbar-thumb {
+  background: var(--accent-primary);
+  border-radius: 99px;
 }
 
 .session-row {
@@ -626,6 +644,66 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text-secondary);
+}
+
+.trend-panel {
+  margin-top: 1rem;
+}
+
+.trend-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.trend-grid {
+  stroke: var(--border-subtle);
+  stroke-width: 1;
+}
+
+.trend-tick,
+.trend-axis-label {
+  fill: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.trend-tick {
+  text-anchor: end;
+}
+
+.trend-axis-label {
+  text-anchor: middle;
+  text-transform: uppercase;
+}
+
+.trend-area {
+  fill: rgba(231, 76, 60, 0.14);
+  stroke: none;
+}
+
+.trend-line {
+  fill: none;
+  stroke: #e74c3c;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.trend-dot {
+  fill: var(--bg-surface);
+  stroke: #e74c3c;
+  stroke-width: 2;
+}
+
+.trend-caption {
+  margin-top: 0.75rem;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
 }
 
 

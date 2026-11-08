@@ -7,14 +7,26 @@ create table if not exists public.session_notes (
   video_timestamp numeric not null,
   category text not null check (category in ('mistake', 'good_play', 'question')),
   text text,
+  player_id uuid references public.profiles(id),
+  team_wide boolean not null default false,
   created_at timestamptz not null default now()
 );
+
+alter table public.session_notes
+  add column if not exists player_id uuid references public.profiles(id);
+
+alter table public.session_notes
+  add column if not exists team_wide boolean not null default false;
 
 create index if not exists session_notes_session_id_idx
   on public.session_notes (session_id);
 
 create index if not exists session_notes_session_category_idx
   on public.session_notes (session_id, category);
+
+create index if not exists session_notes_player_id_idx
+  on public.session_notes (player_id)
+  where player_id is not null;
 
 alter table public.session_notes enable row level security;
 
@@ -23,7 +35,8 @@ create policy "session_notes_select_involved"
   on public.session_notes for select
   to authenticated
   using (
-    exists (
+    session_notes.player_id = auth.uid()
+    or exists (
       select 1 from public.sessions s
       where s.id = session_notes.session_id
       and (s.coach_id = auth.uid() or s.player_id = auth.uid())

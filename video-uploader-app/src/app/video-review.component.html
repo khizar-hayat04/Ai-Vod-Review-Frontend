@@ -24,16 +24,73 @@
       </button>
     </div>
   </div>
-  <div class="video-wrapper" #videoWrapper>
+  <div class="video-wrapper" #videoWrapper (click)="onVideoWrapperClick($event)">
+    @if (youtubeVideoId) {
+    <div #youtubeVideoHost class="youtube-video-host"></div>
+    } @else {
     <video #videoEl
+      crossorigin="anonymous"
       [src]="mediaStream ? null : videoUrl"
+      [class.is-inactive-source]="soloRecording && activeSource() !== 'video'"
       [style.transform]="videoTransform"
       [class.zoomed]="isZoomed"
       [attr.playsinline]="liveStreamMode ? true : null"
       (play)="onPlay()" (pause)="onPause()"
       (timeupdate)="onTimeUpdate()" (loadedmetadata)="onLoadedMetadata()"
-      (click)="togglePlay()">
-    </video>
+      (click)="togglePlay()"
+    ></video>
+    }
+    <video
+      *ngIf="soloRecording && soloScreenStream()"
+      #soloScreenVideo
+      class="solo-screen-share-preview"
+      [srcObject]="soloScreenStream()"
+      [class.is-inactive-source]="activeSource() !== 'screen'"
+      autoplay
+      playsinline
+      muted
+      aria-label="Shared screen preview"
+    ></video>
+    @if (activeInsertedMedia) {
+      @if (activeInsertedMedia.type === 'image') {
+        <img
+          [src]="activeInsertedMedia.url"
+          class="inserted-media-stage-preview"
+          [alt]="activeInsertedMedia.name"
+          (click)="togglePlay()"
+        />
+      } @else {
+        <video
+          #insertedMediaVideoEl
+          [src]="activeInsertedMedia.url"
+          class="inserted-media-stage-preview"
+          [class.is-ready]="insertedMediaReady"
+          preload="auto"
+          playsinline
+          [muted]="isMuted"
+          (click)="togglePlay()"
+          (play)="onInsertedMediaPlay()"
+          (pause)="onInsertedMediaPause()"
+          (timeupdate)="onInsertedMediaTimeUpdate()"
+          (ended)="onInsertedMediaEnded()"
+          (loadedmetadata)="onInsertedMediaLoadedMetadata($event)"
+          (loadeddata)="onInsertedMediaFrameReady()"
+          (seeked)="onInsertedMediaFrameReady()"
+          (playing)="onInsertedMediaFrameReady()"
+          (canplay)="onInsertedMediaCanPlay($event)"
+        ></video>
+      }
+    }
+    <div class="playback-annotations" *ngIf="!isEditorMode && activePlaybackAnnotations.length">
+      <div
+        *ngFor="let marker of activePlaybackAnnotations"
+        class="playback-annotation"
+        [style.borderColor]="categoryColor(marker.category)"
+      >
+        <span class="playback-annotation-kind">{{ marker.kind === 'note' ? 'Note' : 'Flag' }}</span>
+        <span>{{ marker.kind === 'note' ? marker.text : categoryLabel(marker.category) }}</span>
+      </div>
+    </div>
     <canvas #canvasEl class="draw-canvas" [class.draw-active]="isDrawMode"
       (pointerdown)="onPointerDown($event)" (pointermove)="onPointerMove($event)"
       (pointerup)="onPointerUp($event)" (pointerleave)="onPointerUp($event)"
@@ -49,449 +106,716 @@
            [style.height.px]="activeZoomBoxSize"></div>
     </div>
 
-    <div class="shortcuts-help" (click)="$event.stopPropagation()">
-      <button
-        type="button"
-        class="shortcuts-help-btn"
-        (click)="toggleShortcutsHelp($event)"
-        [attr.aria-expanded]="isShortcutsHelpOpen"
-        aria-label="Keyboard shortcuts help"
-        title="Keyboard shortcuts"
-      >?</button>
-      <div class="shortcuts-tooltip" role="tooltip">
-        <div *ngFor="let row of shortcutRows" class="shortcuts-tooltip-row">
-          <kbd>{{ row.keys }}</kbd><span>{{ row.action }}</span>
+    <!-- Text Annotations Layer -->
+    <ng-container *ngFor="let overlay of textOverlays; trackBy: trackByOverlayId">
+      <div
+        #textOverlayEl
+        *ngIf="isTextOverlayVisible(overlay)"
+        class="video-text-overlay"
+        [class.selected]="selectedTextOverlayId === overlay.id"
+        [style.left.px]="getTextOverlayLeftPx(overlay)"
+        [style.top.px]="getTextOverlayTopPx(overlay)"
+        (pointerdown)="onTextOverlayPointerDown($event, overlay, textOverlayEl)"
+        (click)="$event.stopPropagation()"
+      >
+        <div
+          class="text-overlay-content"
+          [style.color]="overlay.color || '#ffffff'"
+          [class.text-color-white]="overlay.color === '#ffffff' || !overlay.color"
+          [class.text-color-black]="overlay.color === '#000000'"
+          [class.text-color-red]="overlay.color === '#ef4444'"
+        >
+          {{ overlay.text }}
         </div>
+
+        <!-- Selection boundary delete and edit buttons -->
+        <ng-container *ngIf="selectedTextOverlayId === overlay.id">
+          <button
+            type="button"
+            class="text-overlay-delete-btn"
+            (pointerdown)="$event.stopPropagation()"
+            (click)="deleteTextOverlay(overlay.id, $event)"
+            title="Delete text annotation"
+            aria-label="Delete text annotation"
+          >
+            ✕
+          </button>
+          <button
+            type="button"
+            class="text-overlay-edit-btn"
+            (pointerdown)="$event.stopPropagation()"
+            (click)="openEditTextOverlayModal(overlay, $event)"
+            title="Edit text annotation"
+            aria-label="Edit text annotation"
+          >
+            ✎
+          </button>
+        </ng-container>
       </div>
-      <div class="shortcuts-panel" *ngIf="isShortcutsHelpOpen" role="dialog" aria-label="Keyboard shortcuts">
-        <div class="shortcuts-panel-header">
-          <h4>Keyboard Shortcuts</h4>
-          <button type="button" class="shortcuts-panel-close" (click)="closeShortcutsHelp($event)" aria-label="Close shortcuts">×</button>
-        </div>
-        <ul class="shortcuts-panel-list">
-          <li *ngFor="let row of shortcutRows">
-            <kbd>{{ row.keys }}</kbd>
-            <span>{{ row.action }}</span>
-          </li>
-        </ul>
+    </ng-container>
+
+    <!-- Photo Annotations Layer -->
+    <ng-container *ngFor="let overlay of photoOverlays; trackBy: trackByPhotoOverlayId">
+      <div
+        #photoOverlayEl
+        *ngIf="isPhotoOverlayVisible(overlay)"
+        class="video-photo-overlay"
+        [class.selected]="selectedPhotoOverlayId === overlay.id"
+        [style.left.px]="getPhotoOverlayLeftPx(overlay)"
+        [style.top.px]="getPhotoOverlayTopPx(overlay)"
+        [style.width.px]="getPhotoOverlayWidthPx(overlay)"
+        [style.height.px]="getPhotoOverlayHeightPx(overlay)"
+        (pointerdown)="onPhotoOverlayPointerDown($event, overlay, photoOverlayEl)"
+        (click)="$event.stopPropagation()"
+      >
+        <img
+          [src]="overlay.image_url"
+          class="photo-overlay-image"
+          draggable="false"
+          alt="Photo annotation"
+        />
+
+        <!-- Controls visible when selected -->
+        <ng-container *ngIf="selectedPhotoOverlayId === overlay.id">
+          <button
+            type="button"
+            class="photo-overlay-delete-btn"
+            (pointerdown)="$event.stopPropagation()"
+            (click)="deletePhotoOverlay(overlay.id, $event)"
+            title="Delete photo annotation"
+            aria-label="Delete photo annotation"
+          >
+            ✕
+          </button>
+          <div
+            class="photo-overlay-resize-handle"
+            (pointerdown)="onPhotoOverlayResizePointerDown($event, overlay, photoOverlayEl)"
+            title="Resize photo"
+            aria-label="Resize photo"
+          ></div>
+        </ng-container>
       </div>
-    </div>
+    </ng-container>
   </div>
 
   <div class="controls-bar" #controlsBar [class.is-fullscreen]="isFullscreen">
-    <div class="controls-left">
-      <button class="player-btn" (click)="togglePlay()" [disabled]="liveStreamMode">{{ isPlaying ? '&#10074;&#10074;' : '&#9654;' }}</button>
-      <button class="player-btn icon-button" (click)="stepFrame(-1)" title="Previous frame" aria-label="Previous frame" [disabled]="liveStreamMode">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-          <path d="M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z"/>
-        </svg>
-      </button>
-      <button class="player-btn icon-button" (click)="stepFrame(1)" title="Next frame" aria-label="Next frame" [disabled]="liveStreamMode">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-          <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>
-        </svg>
-      </button>
-
-      <button
-        class="player-btn icon-button volume-button"
-        type="button"
-        (click)="toggleMute($event)"
-        [attr.aria-label]="isMuted ? 'Unmute video' : 'Mute video'"
-        [attr.aria-pressed]="!isMuted"
-        [title]="isMuted ? 'Unmute' : 'Mute'"
-      >
-        <ng-container *ngIf="isMuted; else volumeIcon">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 9v6h4l5 5V4L7 9H3z"/>
-            <path d="M18 8l6 8"/>
-            <path d="M24 8l-6 8"/>
-          </svg>
-        </ng-container>
-        <ng-template #volumeIcon>
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-            <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.06A4.5 4.5 0 0 0 16.5 12z"/>
-          </svg>
-        </ng-template>
-      </button>
-
-      <!-- Live voice mic: only on host-live (syncSessionId) after Daily room is joined -->
-      <button
-        *ngIf="showVoiceMic()"
-        type="button"
-        class="player-btn icon-button voice-mic-button"
-        [class.is-muted]="voiceMicMuted()"
-        [class.active]="!voiceMicMuted()"
-        (click)="toggleVoiceMic($event)"
-        [attr.aria-pressed]="!voiceMicMuted()"
-        [attr.aria-label]="voiceMicMuted() ? 'Unmute microphone' : 'Mute microphone'"
-        [title]="voiceMicMuted() ? 'Mic muted — click to unmute' : 'Mic live — click to mute'"
-      >
-        <ng-container *ngIf="voiceMicMuted(); else micOnIcon">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/>
-            <path d="M19 11a7 7 0 0 1-14 0"/>
-            <path d="M12 18v3"/>
-            <path d="M4 4l16 16"/>
-          </svg>
-        </ng-container>
-        <ng-template #micOnIcon>
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/>
-            <path d="M19 11a7 7 0 0 1-14 0"/>
-            <path d="M12 18v3"/>
-            <path d="M8 21h8"/>
-          </svg>
-        </ng-template>
-      </button>
-
-      <div class="zoom-control-wrapper">
-        <button class="player-btn icon-button" type="button" (click)="toggleZoomMode($event)" [class.active]="isZoomMode || showZoomPresetMenu" aria-label="Choose zoom preset" title="Zoom">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-            <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C8.01 14 6 11.99 6 9.5S8.01 5 10.5 5 15 7.01 15 9.5 12.99 14 10.5 14z"/>
+    <ng-container *ngIf="!isEditorMode; else editorControls">
+      <div class="controls-left">
+        <button class="player-btn" (click)="togglePlay()" [disabled]="liveStreamMode || isSoloScreenActive">{{ isPlaying ? '&#10074;&#10074;' : '&#9654;' }}</button>
+        <button class="player-btn icon-button" (click)="stepFrame(-1)" title="Previous frame" aria-label="Previous frame" [disabled]="liveStreamMode || isSoloScreenActive">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+            <path d="M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z"/>
           </svg>
         </button>
-        <div class="zoom-preset-menu" *ngIf="showZoomPresetMenu">
-          <button class="player-btn zoom-preset-btn" type="button" (click)="selectZoomPreset(3.5, $event)">3.5x</button>
-          <button class="player-btn zoom-preset-btn" type="button" (click)="selectZoomPreset(3, $event)">3x</button>
-          <button class="player-btn zoom-preset-btn" type="button" (click)="selectZoomPreset(2, $event)">2x</button>
-        </div>
-        <button class="player-btn reset-zoom-btn" *ngIf="isZoomed" type="button" (click)="resetZoom($event)" title="Reset zoom" aria-label="Reset zoom">
-          Reset
+        <button class="player-btn icon-button" (click)="stepFrame(1)" title="Next frame" aria-label="Next frame" [disabled]="liveStreamMode || isSoloScreenActive">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+            <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>
+          </svg>
         </button>
-      </div>
 
-      <div class="seek-wrapper">
-        <input type="range" min="0" [max]="duration || 1" step="0.01"
-               [value]="currentTime" (input)="onSeekBarInput($event)"
-               [disabled]="liveStreamMode"
-               [class.is-live-locked]="liveStreamMode" />
-        <div class="loop-segment" *ngIf="hasLoop"
-             [style.left.%]="loopSegmentLeft" [style.width.%]="loopSegmentWidth"></div>
-        <div class="flag-marks">
-          <span
-            *ngFor="let marker of progressMarkers"
-            class="flag-mark"
-            [style.left.%]="flagPosition(marker.timestamp)"
-            [attr.title]="marker.text || marker.category"
-          >
-            <svg class="flag-icon flag-icon--bar" viewBox="0 0 16 20" aria-hidden="true">
-              <path
-                [attr.fill]="categoryColor(marker.category)"
-                d="M2 1h1.5v18H2V1zm1.5 0h9.2l-1.8 3.4 1.8 3.4H3.5V1z"
-              />
+        <button
+          class="player-btn icon-button volume-button"
+          type="button"
+          (click)="toggleMute($event)"
+          [attr.aria-label]="isMuted ? 'Unmute video' : 'Mute video'"
+          [attr.aria-pressed]="!isMuted"
+          [title]="isMuted ? 'Unmute' : 'Mute'"
+        >
+          <ng-container *ngIf="isMuted; else volumeIcon">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 9v6h4l5 5V4L7 9H3z"/>
+              <path d="M18 8l6 8"/>
+              <path d="M24 8l-6 8"/>
             </svg>
-          </span>
-          <button
-            *ngFor="let exp of explanationMarkers"
-            type="button"
-            class="explanation-mark"
-            [style.left.%]="flagPosition(exp.video_timestamp)"
-            (click)="seekToExplanationMarker(exp, $event)"
-            (mouseenter)="showExplanationMarkerTooltip($event, exp)"
-            (mouseleave)="hideExplanationMarkerTooltip()"
-            (focus)="showExplanationMarkerTooltip($event, exp)"
-            (blur)="hideExplanationMarkerTooltip()"
-            [attr.aria-label]="explanationMarkerTitle(exp) + ' at ' + formatTime(exp.video_timestamp)"
-          ></button>
-        </div>
-        <div
-          *ngIf="explanationMarkerTooltip as tip"
-          class="exp-marker-tooltip"
-          role="tooltip"
-          [style.left.px]="tip.left"
-          [style.top.px]="tip.top"
-        >{{ tip.text }}</div>
-      </div>
-
-      <span class="time-label">{{ formatTime(currentTime) }} / {{ formatTime(duration) }}</span>
-
-      <div class="speed-control-wrapper" (click)="$event.stopPropagation()">
-        <button
-          type="button"
-          class="player-btn speed-select"
-          (click)="toggleSpeedMenu($event)"
-          [class.active]="isSpeedMenuOpen"
-          [attr.aria-expanded]="isSpeedMenuOpen"
-          aria-haspopup="listbox"
-          title="Playback speed"
-        >
-          {{ playbackRate }}x
+          </ng-container>
+          <ng-template #volumeIcon>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+              <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.06A4.5 4.5 0 0 0 16.5 12z"/>
+            </svg>
+          </ng-template>
         </button>
-        <div class="speed-menu" *ngIf="isSpeedMenuOpen" role="listbox" aria-label="Playback speed">
-          <button
-            *ngFor="let rate of speedOptions"
-            type="button"
-            role="option"
-            class="player-btn speed-option"
-            [class.active]="playbackRate === rate"
-            [attr.aria-selected]="playbackRate === rate"
-            (click)="selectPlaybackRate(rate, $event)"
-          >
-            {{ rate }}x
-          </button>
-        </div>
-      </div>
 
-      <div class="draw-controls-wrapper" (click)="$event.stopPropagation()">
-        <div class="draw-toolbar-shell" *ngIf="isToolbarOpen">
+        <ng-container *ngIf="soloRecording && narrationRecording()">
+          <button
+            type="button"
+            class="player-btn icon-button voice-mic-button"
+            [class.is-muted]="narrationMuted()"
+            [class.active]="!narrationMuted()"
+            (click)="toggleSoloNarrationMute($event)"
+            [attr.aria-pressed]="!narrationMuted()"
+            [attr.aria-label]="narrationMuted() ? 'Unmute microphone' : 'Mute microphone'"
+            [title]="narrationMuted() ? 'Mic muted — click to unmute' : 'Mic live — click to mute'"
+          >
+            <ng-container *ngIf="narrationMuted(); else soloMicOnIcon">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/>
+                <path d="M19 11a7 7 0 0 1-14 0"/>
+                <path d="M12 18v3"/>
+                <path d="M4 4l16 16"/>
+              </svg>
+            </ng-container>
+            <ng-template #soloMicOnIcon>
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/>
+                <path d="M19 11a7 7 0 0 1-14 0"/>
+                <path d="M12 18v3"/>
+                <path d="M8 21h8"/>
+              </svg>
+            </ng-template>
+          </button>
+        </ng-container>
+        <span *ngIf="soloRecording && narrationError()" class="voice-error">{{ narrationError() }}</span>
+
+        <div *ngIf="soloRecording" class="zoom-control-wrapper">
           <div
-            class="draw-toolbar-panel"
-            [class.is-confirming-title]="explanationAwaitingTitle"
+            *ngIf="soloScreenStream()"
+            class="zoom-preset-menu"
+            role="group"
+            aria-label="Preview source"
           >
-            <div
-              class="draw-select-row"
-              [class.is-deprioritized]="explanationAwaitingTitle"
-              role="group"
-              aria-label="Color and tools"
-            >
-              <div class="draw-swatch-row" role="group" aria-label="Draw color">
-                <button
-                  *ngFor="let swatch of drawColors"
-                  type="button"
-                  class="shape-btn color-swatch"
-                  [style.background]="swatch.value"
-                  [class.color-swatch--light]="swatch.id === 'white' || swatch.id === 'yellow'"
-                  [class.selected]="currentColor === swatch.value"
-                  (click)="selectDrawColor(swatch.value, $event)"
-                  [title]="swatch.label"
-                  [attr.aria-label]="swatch.label + ' draw color'"
-                  [disabled]="explanationAwaitingTitle"
-                ></button>
-              </div>
-              <span class="draw-v-divider" aria-hidden="true"></span>
-              <div class="draw-tool-row" role="group" aria-label="Drawing tools">
-                <button class="shape-btn" type="button" (click)="selectTool('arrow', $event)" [class.selected]="currentTool === 'arrow'" title="Arrow" aria-label="Arrow tool" [disabled]="explanationAwaitingTitle">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l16-16"/><path d="M10 4h10v10"/></svg>
-                </button>
-                <button class="shape-btn" type="button" (click)="selectTool('pen', $event)" [class.selected]="currentTool === 'pen'" title="Pen" aria-label="Pen tool" [disabled]="explanationAwaitingTitle">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4-1 10-10-3-3-10 10-1 4z"/></svg>
-                </button>
-                <button class="shape-btn" type="button" (click)="selectTool('circle', $event)" [class.selected]="currentTool === 'circle'" title="Circle" aria-label="Circle tool" [disabled]="explanationAwaitingTitle">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="7"/></svg>
-                </button>
-                <button class="shape-btn" type="button" (click)="selectTool('square', $event)" [class.selected]="currentTool === 'square'" title="Square" aria-label="Square tool" [disabled]="explanationAwaitingTitle">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="5" width="14" height="14" rx="1"/></svg>
-                </button>
-              </div>
-            </div>
-
-            <div class="draw-action-strip" *ngIf="!explanationAwaitingTitle" role="group" aria-label="Draw actions">
-              <div class="draw-history-stack" role="group" aria-label="Drawing history">
-                <button
-                  type="button"
-                  class="draw-stack-btn"
-                  (click)="undo($event)"
-                  [disabled]="strokes.length === 0"
-                  aria-label="Undo draw action"
-                >
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M9 14 4 9l5-5"/>
-                    <path d="M4 9h10a5 5 0 0 1 0 10h-1"/>
-                  </svg>
-                  <span>Undo</span>
-                </button>
-                <button
-                  type="button"
-                  class="draw-stack-btn"
-                  (click)="redo($event)"
-                  [disabled]="redoStack.length === 0"
-                  aria-label="Redo draw action"
-                >
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="m15 14 5-5-5-5"/>
-                    <path d="M20 9H10a5 5 0 0 0 0 10h1"/>
-                  </svg>
-                  <span>Redo</span>
-                </button>
-                <button
-                  type="button"
-                  class="draw-stack-btn"
-                  (click)="clearDrawing($event)"
-                  aria-label="Clear drawing"
-                >
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M3 6h18"/>
-                    <path d="M8 6V4h8v2"/>
-                    <path d="m19 6-.8 12.1a2 2 0 0 1-2 1.9H7.8a2 2 0 0 1-2-1.9L5 6"/>
-                  </svg>
-                  <span>Clear</span>
-                </button>
-              </div>
-
-              <ng-container *ngIf="showExplanationRecord">
-                <span class="draw-v-divider draw-v-divider--tall" aria-hidden="true"></span>
-                <div class="draw-recording-actions" role="group" aria-label="Explanation recording">
-                  <button
-                    *ngIf="!showExplanationSaveControls"
-                    class="player-btn draw-action-btn draw-record-btn draw-strip-cta"
-                    type="button"
-                    (click)="startExplanationRecording($event)"
-                    [disabled]="explanationSaving"
-                    aria-label="Record explanation"
-                    title="Record mic + drawings for this moment"
-                  >
-                    Record
-                  </button>
-                  <ng-container *ngIf="showExplanationSaveControls">
-                    <button
-                      class="player-btn draw-action-btn draw-discard-btn draw-strip-cta"
-                      type="button"
-                      (click)="discardExplanationRecording($event)"
-                      [disabled]="explanationSaving"
-                      aria-label="Discard explanation recording"
-                    >
-                      Discard
-                    </button>
-                    <button
-                      class="player-btn draw-action-btn draw-save-btn draw-strip-cta"
-                      type="button"
-                      (click)="saveExplanationRecording($event)"
-                      [disabled]="explanationSaving"
-                      aria-label="Save explanation recording"
-                    >
-                      Save
-                    </button>
-                  </ng-container>
-                </div>
-              </ng-container>
-            </div>
-
-            <p
-              class="draw-record-status draw-record-status--dot"
-              *ngIf="!explanationAwaitingTitle && isExplanationRecording"
-              aria-live="polite"
-            >
-              <span class="draw-rec-dot" aria-hidden="true"></span>
-              Recording — tools stay active
-            </p>
-            <p
-              class="draw-record-status"
-              *ngIf="!explanationAwaitingTitle && !isExplanationRecording && explanationPendingSave"
-              aria-live="polite"
-            >
-              Ready to save — retry if upload failed
-            </p>
-
-            <div
-              class="draw-title-card"
-              *ngIf="explanationAwaitingTitle"
-              (click)="$event.stopPropagation()"
-            >
-              <label class="explanation-title-label" for="explanation-title-input">
-                Title (optional, 4-5 words)
-              </label>
-              <input
-                id="explanation-title-input"
-                class="explanation-title-input"
-                type="text"
-                maxlength="60"
-                [value]="explanationTitleDraft"
-                (input)="onExplanationTitleInput($event)"
-                [disabled]="explanationSaving"
-                placeholder="e.g. Fix rotate timing"
-              />
-              <div class="draw-recording-actions">
-                <button
-                  class="player-btn draw-action-btn draw-save-btn draw-strip-cta"
-                  type="button"
-                  (click)="confirmExplanationSave($event)"
-                  [disabled]="explanationSaving"
-                >
-                  {{ explanationSaving ? 'Saving…' : 'Confirm and upload' }}
-                </button>
-                <button
-                  class="player-btn draw-action-btn draw-discard-btn draw-strip-cta"
-                  type="button"
-                  (click)="discardExplanationRecording($event)"
-                  [disabled]="explanationSaving"
-                >
-                  Discard
-                </button>
-              </div>
-            </div>
-
-            <p class="draw-record-error" *ngIf="explanationRecordError">{{ explanationRecordError }}</p>
+            <button
+              type="button"
+              class="player-btn zoom-preset-btn"
+              [class.active]="activeSource() === 'video'"
+              [attr.aria-pressed]="activeSource() === 'video'"
+              (click)="setSoloActiveSource('video')"
+            >Video</button>
+            <button
+              type="button"
+              class="player-btn zoom-preset-btn"
+              [class.active]="activeSource() === 'screen'"
+              [attr.aria-pressed]="activeSource() === 'screen'"
+              (click)="setSoloActiveSource('screen')"
+            >Screen</button>
           </div>
-        </div>
-
-        <button class="player-btn draw-toggle-btn" type="button" (click)="toggleDrawMenu($event)" [class.active]="isToolbarOpen || isDrawMode" [attr.aria-expanded]="isToolbarOpen" aria-label="Toggle drawing tools">DRAW</button>
-      </div>
-
-      <div class="flag-controls-wrapper" (click)="$event.stopPropagation()">
-        <div class="flag-toolbar-row" *ngIf="isFlagMenuOpen">
           <button
-            *ngFor="let opt of categoryOptions"
             type="button"
-            class="player-btn draw-action-btn flag-category-btn"
-            [style.--cat-color]="opt.color"
-            (click)="addFlagWithCategory(opt.id, $event)"
-            [title]="'Flag as ' + opt.label"
+            class="player-btn icon-button"
+            [class.active]="soloScreenStream()"
+            [disabled]="soloScreenShareStarting()"
+            (click)="toggleSoloScreenSharing($event)"
+            [attr.aria-label]="soloScreenStream() ? 'Stop sharing screen' : 'Share screen'"
+            [title]="soloScreenStream() ? 'Stop sharing screen' : 'Share screen'"
           >
-            <span class="category-dot" [style.background]="opt.color"></span>
-            {{ opt.label }}
+            <ng-container *ngIf="soloScreenStream(); else shareScreenIcon">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="13" rx="1" />
+                <path d="M8 21h8M12 17v4M9 10h6" />
+              </svg>
+            </ng-container>
+            <ng-template #shareScreenIcon>
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="13" rx="1" />
+                <path d="M8 21h8M12 17v4M12 13V7m-3 3 3-3 3 3" />
+              </svg>
+            </ng-template>
           </button>
         </div>
-        <button
-          class="player-btn"
-          type="button"
-          (click)="toggleFlagMenu($event)"
-          [class.active]="isFlagMenuOpen"
-          [attr.aria-expanded]="isFlagMenuOpen"
-          title="Flag this timestamp"
+        <span *ngIf="soloRecording && soloScreenShareError()" class="voice-error">
+          {{ soloScreenShareError() }}
+        </span>
+        <span
+          *ngIf="soloRecording && soloScreenShareAudioNotice()"
+          class="voice-error"
+          role="status"
+          aria-live="polite"
         >
-          Flag
+          {{ soloScreenShareAudioNotice() }}
+        </span>
+
+        <button
+          *ngIf="showVoiceMic()"
+          type="button"
+          class="player-btn icon-button voice-mic-button"
+          [class.is-muted]="voiceMicMuted()"
+          [class.active]="!voiceMicMuted()"
+          (click)="toggleVoiceMic($event)"
+          [attr.aria-pressed]="!voiceMicMuted()"
+          [attr.aria-label]="voiceMicMuted() ? 'Unmute microphone' : 'Mute microphone'"
+          [title]="voiceMicMuted() ? 'Mic muted — click to unmute' : 'Mic live — click to mute'"
+        >
+          <ng-container *ngIf="voiceMicMuted(); else micOnIcon">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/>
+              <path d="M19 11a7 7 0 0 1-14 0"/>
+              <path d="M12 18v3"/>
+              <path d="M4 4l16 16"/>
+            </svg>
+          </ng-container>
+          <ng-template #micOnIcon>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/>
+              <path d="M19 11a7 7 0 0 1-14 0"/>
+              <path d="M12 18v3"/>
+              <path d="M8 21h8"/>
+            </svg>
+          </ng-template>
+        </button>
+
+        <div class="zoom-control-wrapper">
+          <button class="player-btn icon-button" type="button" (click)="toggleZoomMode($event)" [class.active]="isZoomMode || showZoomPresetMenu" aria-label="Choose zoom preset" title="Zoom" [disabled]="isSoloScreenActive">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+              <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C8.01 14 6 11.99 6 9.5S8.01 5 10.5 5 15 7.01 15 9.5 12.99 14 10.5 14z"/>
+            </svg>
+          </button>
+          <div class="zoom-preset-menu" *ngIf="showZoomPresetMenu">
+            <button class="player-btn zoom-preset-btn" type="button" (click)="selectZoomPreset(3.5, $event)">3.5x</button>
+            <button class="player-btn zoom-preset-btn" type="button" (click)="selectZoomPreset(3, $event)">3x</button>
+            <button class="player-btn zoom-preset-btn" type="button" (click)="selectZoomPreset(2, $event)">2x</button>
+          </div>
+          <button class="player-btn reset-zoom-btn" *ngIf="isZoomed" type="button" (click)="resetZoom($event)" title="Reset zoom" aria-label="Reset zoom" [disabled]="isSoloScreenActive">
+            Reset
+          </button>
+        </div>
+
+        <div class="seek-wrapper">
+          <input type="range" min="0" [max]="duration || 1" step="0.01"
+                 [value]="currentTime" (input)="onSeekBarInput($event)"
+                 [disabled]="liveStreamMode || isSoloScreenActive"
+                 [class.is-live-locked]="liveStreamMode" />
+          <div class="loop-segment" *ngIf="hasLoop"
+               [style.left.%]="loopSegmentLeft" [style.width.%]="loopSegmentWidth"></div>
+          <div class="flag-marks">
+            <button
+              *ngFor="let marker of progressMarkers"
+              type="button"
+              class="flag-mark"
+              [disabled]="isSoloScreenActive"
+              [class.flag-mark--note]="marker.kind === 'note'"
+              [style.left.%]="flagPosition(markerPlaybackTime(marker))"
+              (click)="seekToMarkerTime(markerPlaybackTime(marker), $event)"
+              (mouseenter)="showAnnotationMarkerTooltip($event, annotationMarkerLabel(marker))"
+              (mouseleave)="hideAnnotationMarkerTooltip()"
+              (focus)="showAnnotationMarkerTooltip($event, annotationMarkerLabel(marker))"
+              (blur)="hideAnnotationMarkerTooltip()"
+              [attr.aria-label]="annotationMarkerLabel(marker)"
+            >
+              <svg *ngIf="marker.kind === 'flag'" class="flag-icon flag-icon--bar" viewBox="0 0 16 20" aria-hidden="true">
+                <path
+                  [attr.fill]="categoryColor(marker.category)"
+                  d="M2 1h1.5v18H2V1zm1.5 0h9.2l-1.8 3.4 1.8 3.4H3.5V1z"
+                />
+              </svg>
+              <svg *ngIf="marker.kind === 'note'" class="flag-icon flag-icon--bar" viewBox="0 0 16 16" aria-hidden="true">
+                <path
+                  [attr.fill]="categoryColor(marker.category)"
+                  d="M3 1.5h7.2L14 5.3V14.5H3V1.5zm6.4 1.2V5h2.3L9.4 2.7zM4.4 6.2h7.2v1.1H4.4V6.2zm0 2.4h7.2v1.1H4.4V8.6zm0 2.4h4.6v1.1H4.4v-1.1z"
+                />
+              </svg>
+            </button>
+            <button
+              *ngFor="let marker of drawingMarkers"
+              type="button"
+              class="drawing-mark"
+              [disabled]="isSoloScreenActive"
+              [style.left.%]="flagPosition(marker.time)"
+              (click)="seekToMarkerTime(marker.time, $event)"
+              (mouseenter)="showAnnotationMarkerTooltip($event, 'Drawing · ' + formatTime(marker.time))"
+              (mouseleave)="hideAnnotationMarkerTooltip()"
+              (focus)="showAnnotationMarkerTooltip($event, 'Drawing · ' + formatTime(marker.time))"
+              (blur)="hideAnnotationMarkerTooltip()"
+              [attr.aria-label]="'Drawing at ' + formatTime(marker.time)"
+            ></button>
+            <button
+              *ngFor="let exp of explanationMarkers"
+              type="button"
+              class="explanation-mark"
+              [disabled]="isSoloScreenActive"
+              [style.left.%]="flagPosition(exp.video_timestamp)"
+              (click)="seekToExplanationMarker(exp, $event)"
+              (mouseenter)="showExplanationMarkerTooltip($event, exp)"
+              (mouseleave)="hideExplanationMarkerTooltip()"
+              (focus)="showExplanationMarkerTooltip($event, exp)"
+              (blur)="hideExplanationMarkerTooltip()"
+              [attr.aria-label]="explanationMarkerTitle(exp) + ' at ' + formatTime(exp.video_timestamp)"
+            ></button>
+            <!-- Text Annotation markers on the seek bar -->
+            <button
+              *ngFor="let overlay of textOverlays"
+              type="button"
+              class="text-overlay-timeline-mark"
+              [disabled]="isSoloScreenActive"
+              [style.left.%]="flagPosition(overlay.start_ms / 1000)"
+              (click)="seekTo(overlay.start_ms / 1000); $event.stopPropagation()"
+              (mouseenter)="showTextOverlayMarkerTooltip($event, overlay)"
+              (mouseleave)="hideTextOverlayMarkerTooltip()"
+              (focus)="showTextOverlayMarkerTooltip($event, overlay)"
+              (blur)="hideTextOverlayMarkerTooltip()"
+              [attr.aria-label]="'Text: ' + overlay.text + ' at ' + formatTime(overlay.start_ms / 1000)"
+              [title]="overlay.text"
+            ></button>
+            <!-- Photo Annotation markers on the seek bar -->
+            <button
+              *ngFor="let overlay of photoOverlays"
+              type="button"
+              class="photo-overlay-timeline-mark"
+              [disabled]="isSoloScreenActive"
+              [style.left.%]="flagPosition(overlay.start_ms / 1000)"
+              (click)="seekTo(overlay.start_ms / 1000); $event.stopPropagation()"
+              (mouseenter)="showPhotoOverlayMarkerTooltip($event, overlay)"
+              (mouseleave)="hideTextOverlayMarkerTooltip()"
+              (focus)="showPhotoOverlayMarkerTooltip($event, overlay)"
+              (blur)="hideTextOverlayMarkerTooltip()"
+              [attr.aria-label]="'Photo at ' + formatTime(overlay.start_ms / 1000)"
+              title="Photo overlay"
+            ></button>
+          </div>
+          <div
+            *ngIf="explanationMarkerTooltip as tip"
+            class="exp-marker-tooltip"
+            role="tooltip"
+            [style.left.px]="tip.left"
+            [style.top.px]="tip.top"
+          >{{ tip.text }}</div>
+          <div
+            *ngIf="annotationMarkerTooltip as tip"
+            class="exp-marker-tooltip"
+            role="tooltip"
+            [style.left.px]="tip.left"
+            [style.top.px]="tip.top"
+          >{{ tip.text }}</div>
+          <div
+            *ngIf="textOverlayMarkerTooltip as tip"
+            class="text-overlay-marker-tooltip"
+            role="tooltip"
+            [style.left.px]="tip.left"
+            [style.top.px]="tip.top"
+          >{{ tip.text }}</div>
+        </div>
+
+        <span class="time-label">{{ formatTime(currentTime) }} / {{ formatTime(duration) }}</span>
+
+        <div class="speed-control-wrapper" (click)="$event.stopPropagation()">
+          <button
+            type="button"
+            class="player-btn speed-select"
+            (click)="toggleSpeedMenu($event)"
+            [class.active]="isSpeedMenuOpen"
+            [class.speed-modified]="playbackRate !== 1"
+            [disabled]="isSoloScreenActive"
+            [attr.aria-expanded]="isSpeedMenuOpen"
+            aria-haspopup="dialog"
+            title="Playback speed"
+            aria-label="Playback speed"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true" class="speed-icon">
+              <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/>
+              <path d="M6.7 17.3l1.42-1.42C9.18 16.74 10.53 17.5 12 17.5c2.76 0 5-2.24 5-5 0-1.47-.76-2.82-1.88-3.74L16.54 7.34A7.454 7.454 0 0 1 19.5 12.5c0 4.14-3.36 7.5-7.5 7.5-2.07 0-3.95-.84-5.3-2.2z"/>
+            </svg>
+            <span class="speed-label">{{ playbackRate }}x</span>
+          </button>
+        </div>
+
+        <app-draw-toolbar
+          [enabled]="true"
+          [sessionId]="syncSessionId"
+          [disableExplanationRecording]="disableExplanationRecording"
+          [soloRecording]="soloRecording"
+          [sessionClock]="sessionClock"
+          [videoTimestamp]="effectiveTimestamp"
+          [canUndo]="strokes.length > 0"
+          [canRedo]="redoStack.length > 0"
+          [isOpen]="isToolbarOpen"
+          (isOpenChange)="onDrawOpenChange($event)"
+          (toolChange)="onDrawToolChange($event)"
+          (colorChange)="onDrawColorChange($event)"
+          (undo)="undo($event)"
+          (redo)="redo($event)"
+          (clear)="clearDrawing($event)"
+          (explanationSaved)="onToolbarExplanationSaved($event)"
+          (requestClearCanvas)="clearDrawing()"
+        ></app-draw-toolbar>
+
+        <div class="flag-controls-wrapper" (click)="$event.stopPropagation()">
+          <div class="flag-toolbar-row" *ngIf="isFlagMenuOpen">
+            <app-player-attribution-selector
+              *ngIf="teamReview"
+              class="flag-attr"
+              [players]="attributionPlayers"
+              [selectedId]="selectedPlayerId"
+              (selectedIdChange)="selectedPlayerId = $event"
+            ></app-player-attribution-selector>
+            <div class="flag-category-row">
+              <button
+                *ngFor="let opt of categoryOptions"
+                type="button"
+                class="player-btn draw-action-btn flag-category-btn"
+                [style.--cat-color]="opt.color"
+                (click)="addFlagWithCategory(opt.id, $event)"
+                [title]="'Flag as ' + opt.label"
+              >
+                <span class="category-dot" [style.background]="opt.color"></span>
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+          <button
+            class="player-btn"
+            type="button"
+            (click)="toggleFlagMenu($event)"
+            [class.active]="isFlagMenuOpen"
+            [attr.aria-expanded]="isFlagMenuOpen"
+            title="Flag this timestamp"
+          >
+            Flag
+          </button>
+        </div>
+
+        <div class="loop-controls-wrapper">
+          <div class="loop-toolbar-row" *ngIf="isLoopMenuOpen">
+            <button class="player-btn draw-action-btn" type="button" (click)="setLoopStart($event)" title="Set loop start (A)">
+              Set A{{ loopStart != null ? ' · ' + formatTime(loopStart) : '' }}
+            </button>
+            <button class="player-btn draw-action-btn" type="button" (click)="setLoopEnd($event)" title="Set loop end (B)">
+              Set B{{ loopEnd != null ? ' · ' + formatTime(loopEnd) : '' }}
+            </button>
+            <button class="player-btn draw-action-btn" type="button" (click)="toggleLoop($event)" [class.active]="isLooping" [disabled]="!hasLoop" title="Toggle looping">
+              Loop {{ isLooping ? 'On' : 'Off' }}
+            </button>
+            <button class="player-btn draw-action-btn" type="button" (click)="clearLoop($event)" [disabled]="loopStart == null && loopEnd == null" title="Clear loop" aria-label="Clear loop">✕</button>
+          </div>
+
+          <button class="player-btn loop-toggle-btn" type="button" (click)="toggleLoopMenu($event)" [class.active]="isLoopMenuOpen || isLooping" [attr.aria-expanded]="isLoopMenuOpen" aria-label="Loop tools" [disabled]="liveStreamMode || isSoloScreenActive">LOOP</button>
+        </div>
+
+        <button
+          *ngIf="showScreenShare()"
+          class="player-btn screen-share-btn"
+          type="button"
+          (click)="toggleScreenShare($event)"
+          [class.active]="screenSharing()"
+          [attr.aria-pressed]="screenSharing()"
+          [attr.aria-label]="screenSharing() ? 'Stop Screen Share' : 'Start Screen Share'"
+          [title]="
+            screenShareError()
+              || (screenSharing() ? 'Stop sharing your screen' : 'Pause the VOD and share your screen')
+          "
+        >
+          {{ screenSharing() ? 'Stop Screen Share' : 'Start Screen Share' }}
         </button>
       </div>
 
-      <div class="loop-controls-wrapper">
-        <div class="loop-toolbar-row" *ngIf="isLoopMenuOpen">
-          <button class="player-btn draw-action-btn" type="button" (click)="setLoopStart($event)" title="Set loop start (A)">
-            Set A{{ loopStart != null ? ' · ' + formatTime(loopStart) : '' }}
-          </button>
-          <button class="player-btn draw-action-btn" type="button" (click)="setLoopEnd($event)" title="Set loop end (B)">
-            Set B{{ loopEnd != null ? ' · ' + formatTime(loopEnd) : '' }}
-          </button>
-          <button class="player-btn draw-action-btn" type="button" (click)="toggleLoop($event)" [class.active]="isLooping" [disabled]="!hasLoop" title="Toggle looping">
-            Loop {{ isLooping ? 'On' : 'Off' }}
-          </button>
-          <button class="player-btn draw-action-btn" type="button" (click)="clearLoop($event)" [disabled]="loopStart == null && loopEnd == null" title="Clear loop" aria-label="Clear loop">✕</button>
+      <div class="controls-right">
+        <button *ngIf="isFullscreen" class="player-btn icon-button" (click)="toggleFullscreenNotes($event)" [class.active]="isFullscreenNotesOpen" title="Notes" aria-label="Toggle notes panel">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+            <path d="M3 3h18v18H3V3zm2 2v14h14V5H5zm3 3h8v2H8V8zm0 4h8v2H8v-2z"/>
+          </svg>
+        </button>
+        <button class="player-btn icon-button fullscreen-button" (click)="toggleFullscreen()"
+                [attr.aria-label]="isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'">
+          <svg *ngIf="!isFullscreen" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
+          <svg *ngIf="isFullscreen" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg>
+        </button>
+      </div>
+    </ng-container>
+
+    <ng-template #editorControls>
+      <div class="controls-left">
+        <button class="player-btn" type="button" (click)="togglePlay()" [disabled]="liveStreamMode">{{ isPlaying ? '&#10074;&#10074;' : '&#9654;' }}</button>
+
+        <div class="seek-wrapper">
+          <input type="range" min="0" [max]="displayDuration || 1" step="0.01"
+                 [value]="displayCurrentTime" (input)="onSeekBarInput($event)"
+                 [disabled]="liveStreamMode"
+                 [class.is-live-locked]="liveStreamMode" />
+          <!-- Text Annotation markers on the editor seek bar -->
+          <div class="flag-marks">
+            <button
+              *ngFor="let overlay of textOverlays"
+              type="button"
+              class="text-overlay-timeline-mark"
+              [style.left.%]="flagPosition(overlay.start_ms / 1000)"
+              (click)="seekTo(overlay.start_ms / 1000); $event.stopPropagation()"
+              (mouseenter)="showTextOverlayMarkerTooltip($event, overlay)"
+              (mouseleave)="hideTextOverlayMarkerTooltip()"
+              (focus)="showTextOverlayMarkerTooltip($event, overlay)"
+              (blur)="hideTextOverlayMarkerTooltip()"
+              [attr.aria-label]="'Text: ' + overlay.text + ' at ' + formatTime(overlay.start_ms / 1000)"
+              [title]="overlay.text"
+            ></button>
+            <!-- Photo Annotation markers on the editor seek bar -->
+            <button
+              *ngFor="let overlay of photoOverlays"
+              type="button"
+              class="photo-overlay-timeline-mark"
+              [style.left.%]="flagPosition(overlay.start_ms / 1000)"
+              (click)="seekTo(overlay.start_ms / 1000); $event.stopPropagation()"
+              (mouseenter)="showPhotoOverlayMarkerTooltip($event, overlay)"
+              (mouseleave)="hideTextOverlayMarkerTooltip()"
+              (focus)="showPhotoOverlayMarkerTooltip($event, overlay)"
+              (blur)="hideTextOverlayMarkerTooltip()"
+              [attr.aria-label]="'Photo at ' + formatTime(overlay.start_ms / 1000)"
+              title="Photo overlay"
+            ></button>
+          </div>
+          <div
+            *ngIf="textOverlayMarkerTooltip as tip"
+            class="text-overlay-marker-tooltip"
+            role="tooltip"
+            [style.left.px]="tip.left"
+            [style.top.px]="tip.top"
+          >{{ tip.text }}</div>
         </div>
 
-        <button class="player-btn loop-toggle-btn" type="button" (click)="toggleLoopMenu($event)" [class.active]="isLoopMenuOpen || isLooping" [attr.aria-expanded]="isLoopMenuOpen" aria-label="Loop tools" [disabled]="liveStreamMode">LOOP</button>
+        <span class="time-label">{{ formatTime(displayCurrentTime) }} / {{ formatTime(displayDuration) }}</span>
+
+        <button
+          class="player-btn icon-button volume-button"
+          type="button"
+          (click)="toggleMute($event)"
+          [attr.aria-label]="isMuted ? 'Unmute video' : 'Mute video'"
+          [attr.aria-pressed]="!isMuted"
+          [title]="isMuted ? 'Unmute' : 'Mute'"
+        >
+          <ng-container *ngIf="isMuted; else volumeIcon">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 9v6h4l5 5V4L7 9H3z"/>
+              <path d="M18 8l6 8"/>
+              <path d="M24 8l-6 8"/>
+            </svg>
+          </ng-container>
+          <ng-template #volumeIcon>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+              <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.06A4.5 4.5 0 0 0 16.5 12z"/>
+            </svg>
+          </ng-template>
+        </button>
+
+        <div class="speed-control-wrapper" (click)="$event.stopPropagation()">
+          <button
+            type="button"
+            class="player-btn speed-select"
+            (click)="toggleSpeedMenu($event)"
+            [class.active]="isSpeedMenuOpen"
+            [class.speed-modified]="playbackRate !== 1"
+            [attr.aria-expanded]="isSpeedMenuOpen"
+            aria-haspopup="listbox"
+            title="Playback speed"
+            aria-label="Playback speed"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true" class="speed-icon">
+              <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/>
+              <path d="M6.7 17.3l1.42-1.42C9.18 16.74 10.53 17.5 12 17.5c2.76 0 5-2.24 5-5 0-1.47-.76-2.82-1.88-3.74L16.54 7.34A7.454 7.454 0 0 1 19.5 12.5c0 4.14-3.36 7.5-7.5 7.5-2.07 0-3.95-.84-5.3-2.2z"/>
+            </svg>
+            <span class="speed-label">{{ playbackRate }}x</span>
+          </button>
+        </div>
+
+        <app-draw-toolbar
+          *ngIf="sessionAnnotationsEditable"
+          [enabled]="true"
+          [sessionId]="syncSessionId"
+          [disableExplanationRecording]="true"
+          [canUndo]="strokes.length > 0"
+          [canRedo]="redoStack.length > 0"
+          [isOpen]="isToolbarOpen"
+          (isOpenChange)="onDrawOpenChange($event)"
+          (toolChange)="onDrawToolChange($event)"
+          (colorChange)="onDrawColorChange($event)"
+          (undo)="undo($event)"
+          (redo)="redo($event)"
+          (clear)="clearDrawing($event)"
+        ></app-draw-toolbar>
+
+        <button
+          #textToolBtn
+          type="button"
+          class="player-btn text-tool-btn"
+          (click)="openCreateTextOverlayModal($event)"
+          title="Add text annotation"
+          aria-label="Add text annotation"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <path d="M5 4v3h5.5v12h3V7H19V4H5z"/>
+          </svg>
+          <span class="text-tool-label">Text</span>
+        </button>
+
+        <input
+          #photoFileInput
+          type="file"
+          accept="image/*"
+          style="display: none"
+          (change)="onPhotoFileSelectedForModal($event)"
+        />
+        <button
+          #photoToolBtn
+          type="button"
+          class="player-btn photo-tool-btn"
+          (click)="openPhotoModal($event)"
+          title="Add photo"
+          aria-label="Add photo"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/>
+          </svg>
+          <span class="photo-tool-label">Photo</span>
+        </button>
+
+        <button
+          type="button"
+          class="player-btn add-media-tool-btn"
+          (click)="onAddMediaClick()"
+          title="Add image or video at current position"
+          aria-label="Add media to timeline"
+          id="add-media-btn"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-7 3c1.93 0 3.5 1.57 3.5 3.5S13.93 13 12 13s-3.5-1.57-3.5-3.5S10.07 6 12 6zm7 13H5v-.23c0-.62.28-1.2.76-1.58C7.47 15.82 9.64 15 12 15s4.53.82 6.24 2.19c.48.38.76.97.76 1.58V19z"/>
+          </svg>
+          <span class="add-media-tool-label">Add Media</span>
+        </button>
+
+        <button
+          type="button"
+          class="player-btn split-tool-btn"
+          (click)="addSplitPoint()"
+          title="Split at current position"
+          aria-label="Split at current position"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="2" x2="12" y2="22"/>
+            <polyline points="8 6 12 2 16 6"/>
+            <polyline points="8 18 12 22 16 18"/>
+          </svg>
+          <span class="split-tool-label">Split</span>
+        </button>
+
+
+        <button
+          type="button"
+          class="player-btn delete-tool-btn"
+          [disabled]="!hasSelectedSection"
+          (click)="onDeleteSectionClick()"
+          title="Delete selected section"
+          aria-label="Delete selected section"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="3 6 5 6 21 6"/>
+            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+          </svg>
+          <span class="delete-tool-label">Delete</span>
+        </button>
+
+        <button
+          type="button"
+          class="player-btn undo-tool-btn"
+          [disabled]="!canUndo"
+          (click)="onUndoClick()"
+          title="Undo edit (Ctrl+Z)"
+          aria-label="Undo edit"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="1 4 1 10 7 10"/>
+            <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+          </svg>
+          <span class="undo-tool-label">Undo</span>
+        </button>
       </div>
-
-      <!-- Live screen share: pauses the VOD on both sides, then shares to the player. -->
-      <button
-        *ngIf="showScreenShare()"
-        class="player-btn screen-share-btn"
-        type="button"
-        (click)="toggleScreenShare($event)"
-        [class.active]="screenSharing()"
-        [attr.aria-pressed]="screenSharing()"
-        [attr.aria-label]="screenSharing() ? 'Stop Screen Share' : 'Start Screen Share'"
-        [title]="
-          screenShareError()
-            || (screenSharing() ? 'Stop sharing your screen' : 'Pause the VOD and share your screen')
-        "
-      >
-        {{ screenSharing() ? 'Stop Screen Share' : 'Start Screen Share' }}
-      </button>
-    </div>
-
-    <div class="controls-right">
-      <button *ngIf="isFullscreen" class="player-btn icon-button" (click)="toggleFullscreenNotes($event)" [class.active]="isFullscreenNotesOpen" title="Notes" aria-label="Toggle notes panel">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-          <path d="M3 3h18v18H3V3zm2 2v14h14V5H5zm3 3h8v2H8V8zm0 4h8v2H8v-2z"/>
-        </svg>
-      </button>
-      <button class="player-btn icon-button fullscreen-button" (click)="toggleFullscreen()"
-              [attr.aria-label]="isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'">
-        <svg *ngIf="!isFullscreen" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
-        <svg *ngIf="isFullscreen" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg>
-      </button>
-    </div>
+    </ng-template>
   </div>
-  <aside class="fullscreen-notes-panel" *ngIf="isFullscreen" [class.open]="isFullscreenNotesOpen" (click)="$event.stopPropagation()">
+
+  <aside class="fullscreen-notes-panel" *ngIf="!isEditorMode && isFullscreen" [class.open]="isFullscreenNotesOpen" (click)="$event.stopPropagation()">
     <div class="panel-header">
       <h4>Notes & Flags</h4>
       <button class="player-btn icon-button" (click)="toggleFullscreenNotes($event)" title="Close panel" aria-label="Close notes">✕</button>
@@ -510,6 +834,12 @@
         {{ opt.label }}
       </button>
     </div>
+    <app-player-attribution-selector
+      *ngIf="teamReview"
+      [players]="attributionPlayers"
+      [selectedId]="selectedPlayerId"
+      (selectedIdChange)="selectedPlayerId = $event"
+    ></app-player-attribution-selector>
     <div class="note-input panel-note-input">
       <input #panelNoteInput type="text" [(ngModel)]="newNoteText" placeholder="Add a note for current time..." (keyup.enter)="addNote($event)" />
       <button type="button" (click)="addNote($event)">Save</button>
@@ -529,6 +859,7 @@
         <button class="timestamp-jump" type="button" (click)="seekTo(ann.timestamp)">{{ formatTime(ann.timestamp) }}</button>
         <div class="annotation-copy">
           <span class="ann-text">{{ ann.text || 'Flag' }}</span>
+          <span class="attr-badge" *ngIf="ann.playerName">{{ ann.playerName }}</span>
           <span
             class="history-badge"
             *ngIf="historyBadgeLabel(ann.priorSessionNumbers) as hist"
@@ -541,7 +872,319 @@
   </aside>
 </div>
 
-<div class="side-panels">
+<!-- Speed panel backdrop: closes the panel when user clicks outside -->
+<div
+  class="speed-panel-backdrop"
+  *ngIf="isSpeedMenuOpen"
+  (click)="isSpeedMenuOpen = false"
+  aria-hidden="true"
+></div>
+
+<!-- Speed slider panel: position:fixed — escapes all parent overflow clipping -->
+<div
+  *ngIf="isSpeedMenuOpen"
+  class="speed-slider-panel"
+  role="dialog"
+  aria-label="Playback speed control"
+  [style.left.px]="speedPanelLeft"
+  [style.bottom.px]="speedPanelBottom"
+  (click)="$event.stopPropagation()"
+>
+  <!-- Header row -->
+  <div class="ssp-header">
+    <span class="ssp-title">
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+        <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/>
+        <path d="M6.7 17.3l1.42-1.42C9.18 16.74 10.53 17.5 12 17.5c2.76 0 5-2.24 5-5 0-1.47-.76-2.82-1.88-3.74L16.54 7.34A7.454 7.454 0 0 1 19.5 12.5c0 4.14-3.36 7.5-7.5 7.5-2.07 0-3.95-.84-5.3-2.2z"/>
+      </svg>
+      Speed
+    </span>
+    <span class="ssp-value-badge">{{ playbackRate }}x</span>
+  </div>
+
+  <!-- Slider row -->
+  <div class="ssp-slider-row">
+    <div class="ssp-track-bg"></div>
+    <div
+      class="ssp-track-fill"
+      [style.width.%]="(speedSliderIndex / (speedOptions.length - 1)) * 100"
+    ></div>
+    <input
+      type="range"
+      class="ssp-range"
+      min="0"
+      [max]="speedOptions.length - 1"
+      step="1"
+      [value]="speedSliderIndex"
+      (input)="setSpeedFromSlider($event)"
+      [attr.aria-label]="'Playback speed, currently ' + playbackRate + 'x'"
+    />
+  </div>
+
+  <!-- Tick marks / labels -->
+  <div class="ssp-ticks">
+    <span
+      *ngFor="let tick of speedTickLabels"
+      class="ssp-tick"
+      [class.ssp-tick--active]="speedSliderIndex === tick.index"
+      [style.left.%]="(tick.index / (speedOptions.length - 1)) * 100"
+      (click)="setPlaybackRate(speedOptions[tick.index])"
+    >{{ tick.label }}</span>
+  </div>
+</div>
+
+<!-- Text Annotation popover backdrop: dismiss on outside click -->
+<div
+  class="text-modal-backdrop"
+  *ngIf="isTextModalOpen"
+  (click)="cancelTextModal()"
+  aria-hidden="true"
+></div>
+
+<!-- Anchored Text Annotation Popover Modal -->
+<div
+  *ngIf="isTextModalOpen"
+  class="text-annotation-popover"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="text-modal-title"
+  [style.left.px]="textModalLeft"
+  [style.bottom.px]="textModalBottom"
+  (click)="$event.stopPropagation()"
+  (pointerdown)="$event.stopPropagation()"
+>
+  <!-- Modal Header -->
+  <div class="text-modal-header">
+    <h3 id="text-modal-title">
+      {{ editingTextOverlayId ? 'Edit Text Annotation' : 'Add Text Annotation' }}
+    </h3>
+    <button
+      type="button"
+      class="text-modal-close-btn"
+      (click)="cancelTextModal()"
+      title="Close"
+      aria-label="Close"
+    >
+      ✕
+    </button>
+  </div>
+
+  <!-- Modal Body -->
+  <div class="text-modal-body">
+    <!-- Text Input with char counter -->
+    <div class="text-modal-field">
+      <div class="text-modal-label-row">
+        <label for="text-modal-content-input">Text</label>
+        <span class="text-modal-char-counter" [class.at-limit]="textModalContent.length >= 100">
+          {{ textModalContent.length }}/100
+        </span>
+      </div>
+      <textarea
+        id="text-modal-content-input"
+        class="text-modal-textarea"
+        [(ngModel)]="textModalContent"
+        rows="2"
+        maxlength="100"
+        placeholder="Enter your text..."
+        (keydown.escape)="cancelTextModal()"
+      ></textarea>
+    </div>
+
+    <!-- Start & End Time row -->
+    <div class="text-modal-time-row">
+      <div class="text-modal-field text-modal-time-col">
+        <label for="text-modal-start-input">Start Time</label>
+        <input
+          id="text-modal-start-input"
+          type="text"
+          class="text-modal-input"
+          [(ngModel)]="textModalStartTimeStr"
+          placeholder="12:30"
+          (keydown.escape)="cancelTextModal()"
+        />
+      </div>
+
+      <div class="text-modal-field text-modal-time-col">
+        <label for="text-modal-end-input">End Time</label>
+        <input
+          id="text-modal-end-input"
+          type="text"
+          class="text-modal-input"
+          [(ngModel)]="textModalEndTimeStr"
+          placeholder="13:00"
+          (keydown.escape)="cancelTextModal()"
+        />
+      </div>
+    </div>
+
+    <!-- Duration display directly underneath Start/End time fields -->
+    <div
+      class="text-modal-duration-row"
+      [class.duration-invalid]="!isTimeRangeValid"
+    >
+      <span class="duration-label">{{ textModalDurationLabel }}</span>
+    </div>
+
+    <!-- Color options (White, Black, Red) -->
+    <div class="text-modal-field">
+      <label>Color</label>
+      <div class="text-color-swatches" role="radiogroup" aria-label="Text color">
+        <button
+          *ngFor="let col of textAnnotationColors"
+          type="button"
+          class="text-color-swatch"
+          [class.selected]="textModalColor === col.value"
+          [class.swatch-white]="col.id === 'white'"
+          [class.swatch-black]="col.id === 'black'"
+          [class.swatch-red]="col.id === 'red'"
+          [style.background-color]="col.value"
+          (click)="textModalColor = col.value"
+          [title]="col.label"
+          [attr.aria-label]="col.label"
+          [attr.aria-checked]="textModalColor === col.value"
+          role="radio"
+        ></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Footer Buttons -->
+  <div class="text-modal-footer">
+    <button
+      type="button"
+      class="player-btn text-modal-btn btn-cancel"
+      (click)="cancelTextModal()"
+    >
+      Cancel
+    </button>
+    <button
+      type="button"
+      class="player-btn text-modal-btn btn-save"
+      (click)="saveTextModal()"
+      [disabled]="!isTextModalSaveValid"
+    >
+      Save
+    </button>
+  </div>
+</div>
+
+<!-- Photo Annotation popover backdrop: dismiss on outside click -->
+<div
+  class="text-modal-backdrop"
+  *ngIf="isPhotoModalOpen"
+  (click)="cancelPhotoModal()"
+  aria-hidden="true"
+></div>
+
+<!-- Anchored Photo Annotation Popover Modal -->
+<div
+  *ngIf="isPhotoModalOpen"
+  class="text-annotation-popover"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="photo-modal-title"
+  [style.left.px]="photoModalLeft"
+  [style.bottom.px]="photoModalBottom"
+  (click)="$event.stopPropagation()"
+  (pointerdown)="$event.stopPropagation()"
+>
+  <!-- Modal Header -->
+  <div class="text-modal-header">
+    <h3 id="photo-modal-title">
+      {{ photoModalStep === 'upload' ? 'Add Photo' : 'Set Duration' }}
+    </h3>
+    <button
+      type="button"
+      class="text-modal-close-btn"
+      (click)="cancelPhotoModal()"
+      title="Close"
+      aria-label="Close"
+    >
+      ✕
+    </button>
+  </div>
+
+  <!-- Step 1: Upload image -->
+  <div class="text-modal-body" *ngIf="photoModalStep === 'upload'">
+    <div class="photo-modal-upload-area">
+      <button
+        type="button"
+        class="photo-modal-upload-btn"
+        (click)="photoFileInputRef?.nativeElement?.click()"
+        title="Choose image"
+        aria-label="Choose image from device"
+      >
+        <svg viewBox="0 0 24 24" width="36" height="36" fill="currentColor" aria-hidden="true">
+          <path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/>
+        </svg>
+        <span>Click to choose an image</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Step 2: Set duration -->
+  <div class="text-modal-body" *ngIf="photoModalStep === 'duration'">
+    <!-- Preview thumbnail -->
+    <div class="photo-modal-preview">
+      <img [src]="photoModalDataUrl" alt="Selected photo preview" class="photo-modal-thumb" />
+    </div>
+
+    <!-- Start & End Time row -->
+    <div class="text-modal-time-row">
+      <div class="text-modal-field text-modal-time-col">
+        <label for="photo-modal-start-input">Start Time</label>
+        <input
+          id="photo-modal-start-input"
+          type="text"
+          class="text-modal-input"
+          [(ngModel)]="textModalStartTimeStr"
+          placeholder="12:30"
+          (keydown.escape)="cancelPhotoModal()"
+        />
+      </div>
+      <div class="text-modal-field text-modal-time-col">
+        <label for="photo-modal-end-input">End Time</label>
+        <input
+          id="photo-modal-end-input"
+          type="text"
+          class="text-modal-input"
+          [(ngModel)]="textModalEndTimeStr"
+          placeholder="13:00"
+          (keydown.escape)="cancelPhotoModal()"
+        />
+      </div>
+    </div>
+
+    <!-- Duration display -->
+    <div
+      class="text-modal-duration-row"
+      [class.duration-invalid]="!isTimeRangeValid"
+    >
+      <span class="duration-label">{{ textModalDurationLabel }}</span>
+    </div>
+  </div>
+
+  <!-- Modal Footer (duration step only) -->
+  <div class="text-modal-footer" *ngIf="photoModalStep === 'duration'">
+    <button
+      type="button"
+      class="player-btn text-modal-btn btn-cancel"
+      (click)="cancelPhotoModal()"
+    >
+      Cancel
+    </button>
+    <button
+      type="button"
+      class="player-btn text-modal-btn btn-save"
+      (click)="savePhotoModal()"
+      [disabled]="!isPhotoModalSaveValid"
+    >
+      Add Photo
+    </button>
+  </div>
+</div>
+
+<div class="side-panels" *ngIf="!isEditorMode || sessionAnnotationsEditable">
   <div class="notes-panel">
     <h4>Notes & Flags</h4>
     <div class="category-picker" role="group" aria-label="Note category">
@@ -558,6 +1201,12 @@
         {{ opt.label }}
       </button>
     </div>
+    <app-player-attribution-selector
+      *ngIf="teamReview"
+      [players]="attributionPlayers"
+      [selectedId]="selectedPlayerId"
+      (selectedIdChange)="selectedPlayerId = $event"
+    ></app-player-attribution-selector>
     <div class="note-input">
       <input #sideNoteInput type="text" [(ngModel)]="newNoteText" placeholder="Add a note..." (keyup.enter)="addNote($event)" />
       <button type="button" (click)="addNote($event)">Add</button>
@@ -573,9 +1222,34 @@
         <svg class="flag-icon flag-icon--list" viewBox="0 0 16 20" aria-hidden="true">
           <path [attr.fill]="categoryColor(ann.category)" d="M2 1h1.5v18H2V1zm1.5 0h9.2l-1.8 3.4 1.8 3.4H3.5V1z"/>
         </svg>
-        <button class="timestamp-jump" type="button" (click)="seekTo(ann.timestamp)">{{ formatTime(ann.timestamp) }}</button>
+        <button class="timestamp-jump" type="button" (click)="jumpToAnnotation(ann.timestamp)">{{ formatTime(ann.timestamp) }}</button>
         <div class="annotation-copy">
-          <span class="ann-text">{{ ann.text || 'Flag' }}</span>
+          <span *ngIf="!sessionAnnotationsEditable" class="ann-text">{{ ann.text || 'Flag' }}</span>
+          <input
+            *ngIf="sessionAnnotationsEditable && ann.kind === 'note' && editingAnnotationId === ann.id"
+            class="ann-edit-input"
+            type="text"
+            [value]="ann.text"
+            (blur)="commitNoteEdit(ann, $event)"
+            (keyup.enter)="commitNoteEdit(ann, $event)"
+          />
+          <button
+            *ngIf="sessionAnnotationsEditable && ann.kind === 'note' && editingAnnotationId !== ann.id"
+            type="button"
+            class="ann-text ann-text-button"
+            (click)="beginAnnotationEdit(ann, $event)"
+          >{{ ann.text }}</button>
+          <span *ngIf="sessionAnnotationsEditable && ann.kind === 'flag'" class="ann-text">Flag</span>
+          <select
+            *ngIf="sessionAnnotationsEditable"
+            class="ann-category-select"
+            [value]="ann.category"
+            (change)="updateAnnotationCategory(ann, $event)"
+            [attr.aria-label]="'Category for ' + (ann.text || 'flag')"
+          >
+            <option *ngFor="let opt of categoryOptions" [value]="opt.id">{{ opt.label }}</option>
+          </select>
+          <span class="attr-badge" *ngIf="ann.playerName">{{ ann.playerName }}</span>
           <span
             class="history-badge"
             *ngIf="historyBadgeLabel(ann.priorSessionNumbers) as hist"

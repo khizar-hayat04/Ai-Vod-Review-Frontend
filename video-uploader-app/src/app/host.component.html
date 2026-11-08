@@ -138,40 +138,57 @@
       </button>
       <p class="solo-upload-title">Which team is this session for?</p>
       <p class="solo-upload-desc">
-        Accepted members get an in-app join invite. Or run an ad-hoc session with a shareable link.
+        Accepted members get an in-app join invite.
       </p>
       @if (coachTeamsLoading()) {
         <p class="status-hint">Loading teams…</p>
       } @else {
-        <div class="mode-grid">
+        <p class="team-select-heading">Select Team</p>
+        <div class="team-card-grid">
           @for (team of coachTeams(); track team.id) {
             <button
               type="button"
-              class="mode-card hud-frame"
+              class="team-card hud-frame"
+              [class.is-selected]="selectedTeamId() === team.id"
               (click)="selectRegisteredTeam(team.id)"
               [disabled]="creating"
             >
-              <span class="mode-index">{{ team.acceptedCount }}</span>
-              <span class="mode-title">{{ team.teamName }}</span>
-              <span class="mode-desc">
-                {{ team.acceptedCount }} accepted
-                @if (team.pendingCount) {
-                  · {{ team.pendingCount }} pending
+              @if (selectedTeamId() === team.id) {
+                <span class="team-card-check" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M8 12.5 10.8 15 16 9.5" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </span>
+              }
+              <span class="team-card-name">{{ team.teamName }}</span>
+              <span class="team-card-avatars" aria-hidden="true">
+                @for (member of teamAvatars(team); track member.playerId) {
+                  <span
+                    class="team-avatar"
+                    [class.is-pending]="member.pending"
+                    [title]="member.displayName"
+                  >
+                    {{ memberInitial(member.displayName) }}
+                  </span>
                 }
               </span>
+              <span class="team-slot-bar" aria-hidden="true">
+                @for (slot of rosterSlots(team); track $index) {
+                  <span class="team-slot" [attr.data-slot]="slot"></span>
+                }
+              </span>
+              <span class="team-card-meta">{{ memberStatusLabel(team) }}</span>
             </button>
           }
           <button
             type="button"
-            class="mode-card hud-frame"
-            (click)="selectAdHocTeamSession()"
+            class="team-card team-card--add"
+            (click)="goToCreateTeam()"
             [disabled]="creating"
           >
-            <span class="mode-index">+</span>
-            <span class="mode-title">Ad-hoc session</span>
-            <span class="mode-desc">
-              Share a link instead — for players who aren’t on a registered team.
-            </span>
+            <span class="team-add-plus" aria-hidden="true">+</span>
+            <span class="team-card-name">Add Team</span>
           </button>
         </div>
       }
@@ -189,8 +206,6 @@
       </button>
       @if (selectedTeamName(); as teamName) {
         <p class="status-hint">Team: {{ teamName }}</p>
-      } @else {
-        <p class="status-hint">Ad-hoc session — you’ll share a watch link</p>
       }
       <div class="mode-grid">
         <button
@@ -202,12 +217,7 @@
           <span class="mode-index">A</span>
           <span class="mode-title">Upload from PC</span>
           <span class="mode-desc">
-            Upload a VOD, then review together with Draw and Notes
-            @if (selectedTeamId()) {
-              — accepted teammates are invited in-app.
-            } @else {
-              — share one link with up to 5 players.
-            }
+            Upload a VOD, then review together with Draw and Notes — accepted teammates are invited in-app.
           </span>
         </button>
         <button
@@ -288,10 +298,10 @@
               >
                 {{
                   soloUploadPaused()
-                    ? 'Resume upload'
+                    ? 'Resume'
                     : isTeamReview()
                       ? 'Upload video'
-                      : 'Upload & start'
+                      : 'Upload'
                 }}
               </button>
               @if (selectedSoloFile) {
@@ -548,6 +558,21 @@
           </button>
         </div>
       </div>
+
+      <p *ngIf="isSoloRecording()" class="confirm-message">
+        You can leave this page or close the website. Once your student finishes uploading, the
+        session will appear under Ready on the Sessions page in your workspace. If you stay on this
+        page, your review will start automatically as soon as the upload completes.
+      </p>
+
+      <button
+        *ngIf="isSoloRecording()"
+        type="button"
+        class="cta-button cta-button--ghost"
+        (click)="goToWorkspace()"
+      >
+        Workspace
+      </button>
 
       <div class="waiting-block">
         <div class="status-row">

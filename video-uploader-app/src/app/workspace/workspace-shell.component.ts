@@ -1,11 +1,14 @@
-import { Component, HostListener, computed, inject, signal } from '@angular/core';
+import { Component, HostListener, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { RealtimeChannel } from '@supabase/supabase-js';
 import { AuthService } from '../auth/auth.service';
 import { AppHeaderComponent } from '../shared/app-header/app-header.component';
+import { WorkspaceService } from './workspace.service';
 
 export type WorkspaceNavIcon =
   | 'users'
+  | 'sessions'
   | 'calendar'
   | 'teams'
   | 'trend'
@@ -28,11 +31,31 @@ interface SidebarItem {
   templateUrl: './workspace-shell.component.html',
   styleUrl: './workspace-shell.component.css',
 })
-export class WorkspaceShellComponent {
+export class WorkspaceShellComponent implements OnInit, OnDestroy {
   private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
+  private readonly workspace = inject(WorkspaceService);
 
   readonly accountMenuOpen = signal(false);
+  readonly readySessionCount = signal(0);
+  private pendingSessionsChannel: RealtimeChannel | null = null;
+  private readyCountVersion = 0;
+
+  ngOnInit(): void {
+    const coachId = this.auth.user()?.id;
+    if (!coachId || !this.isCoach()) return;
+    this.pendingSessionsChannel = this.workspace.subscribeToPendingSoloSessions(
+      coachId,
+      () => void this.refreshReadySessionCount(coachId),
+      'workspace-sidebar'
+    );
+    void this.refreshReadySessionCount(coachId);
+  }
+
+  ngOnDestroy(): void {
+    void this.workspace.removeChannel(this.pendingSessionsChannel);
+    this.pendingSessionsChannel = null;
+  }
 
   readonly isCoach = computed(() => this.auth.role() === 'coach');
   readonly isPlayer = computed(() => this.auth.role() === 'player');
@@ -49,6 +72,7 @@ export class WorkspaceShellComponent {
 
   readonly coachNav: SidebarItem[] = [
     { label: 'Students', link: '/workspace/students', icon: 'users' },
+    { label: 'Sessions', link: '/workspace/sessions', icon: 'sessions' },
     { label: 'Calendar', link: '/workspace/calendar', icon: 'calendar' },
     { label: 'Teams', link: '/workspace/teams', icon: 'teams' },
     { label: 'Student Improvement', link: '/workspace/improvement', icon: 'trend' },
@@ -64,6 +88,18 @@ export class WorkspaceShellComponent {
   readonly navItems = computed(() =>
     this.isCoach() ? this.coachNav : this.isPlayer() ? this.playerNav : []
   );
+
+  private async refreshReadySessionCount(coachId: string): Promise<void> {
+    const version = ++this.readyCountVersion;
+    try {
+      const sessions = await this.workspace.listPendingSoloSessions(coachId);
+      if (version === this.readyCountVersion) {
+        this.readySessionCount.set(sessions.ready.length);
+      }
+    } catch (err) {
+      console.warn('[workspace] ready session badge refresh failed', err);
+    }
+  }
 
   readonly workspaceLabel = computed(() =>
     this.isCoach() ? 'COACH WORKSPACE' : 'PLAYER WORKSPACE'

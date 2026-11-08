@@ -12,13 +12,19 @@ import { WorkspaceComponent } from './workspace/workspace.component';
 import { WorkspaceStudentComponent } from './workspace/workspace-student.component';
 import { WorkspaceCalendarPageComponent } from './workspace/workspace-calendar-page.component';
 import { WorkspaceTeamsPageComponent } from './workspace/workspace-teams-page.component';
+import { TeamAnalysisComponent } from './workspace/team-analysis.component';
+import { TeamRosterComponent } from './workspace/team-roster.component';
+import { LiveWatchComponent } from './session/live-watch.component';
+import { AttachGameplayComponent } from './session/attach-gameplay.component';
 import { WorkspaceImprovementComponent } from './workspace/workspace-improvement.component';
+import { WorkspaceSessionsComponent } from './workspace/workspace-sessions.component';
 import { MyCoachesComponent } from './my-coaches/my-coaches.component';
 import { MyCoachesCoachComponent } from './my-coaches/my-coaches-coach.component';
 import { PlayerNotesComponent } from './workspace/player-notes.component';
 import { PlayerWatchLaterComponent } from './workspace/player-watch-later.component';
 import { PlayerProfilePageComponent } from './workspace/player-profile-page.component';
 import { SoloWaitingComponent } from './session/solo-waiting.component';
+import { SessionEditorPageComponent } from './session/session-editor-page.component';
 import { SettingsComponent } from './settings/settings.component';
 import { ProfileHubComponent } from './profile/profile-hub.component';
 import { PublicProfileComponent } from './profile/public-profile.component';
@@ -52,9 +58,24 @@ export const routes: Routes = [
         canActivate: [coachGuard],
       },
       {
+        path: 'sessions',
+        component: WorkspaceSessionsComponent,
+        canActivate: [coachGuard],
+      },
+      {
         path: 'calendar',
         component: WorkspaceCalendarPageComponent,
         canActivate: [coachGuard],
+      },
+      {
+        path: 'teams/:teamId/analysis',
+        component: TeamAnalysisComponent,
+        canActivate: [coachGuard],
+      },
+      {
+        path: 'teams/:teamId',
+        component: TeamRosterComponent,
+        canActivate: [playerGuard],
       },
       {
         path: 'teams',
@@ -125,9 +146,29 @@ export const routes: Routes = [
     canActivate: [authGuard, playerGuard],
   },
   {
+    path: 'session/:sessionId/review',
+    component: SessionWatchComponent,
+    canActivate: [authGuard, coachGuard],
+  },
+  {
     path: 'session/:sessionId/solo-waiting',
     component: SoloWaitingComponent,
     canActivate: [authGuard, playerGuard],
+  },
+  {
+    path: 'session/:sessionId/live-watch',
+    component: LiveWatchComponent,
+    canActivate: [authGuard, coachGuard],
+  },
+  {
+    path: 'session/:sessionId/attach-gameplay',
+    component: AttachGameplayComponent,
+    canActivate: [authGuard, coachGuard],
+  },
+  {
+    path: 'session/:sessionId/editor',
+    component: SessionEditorPageComponent,
+    canActivate: [authGuard, coachGuard],
   },
   {
     path: 'session/:sessionId/host-live',

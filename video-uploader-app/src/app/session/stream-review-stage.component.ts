@@ -48,30 +48,29 @@ export class StreamReviewStageComponent implements OnDestroy, AfterViewChecked {
   private readonly cdr = inject(ChangeDetectorRef);
 
   readonly selectedFeed = this.feed.selectedFeed;
+  readonly activeStreamers = computed(() => this.voice.activeScreenShares());
 
-  readonly coachActive = computed(() => this.voice.isRoleSharing('coach'));
-  readonly playerActive = computed(() => this.voice.isRoleSharing('player'));
-  readonly anyShareActive = computed(
-    () => this.coachActive() || this.playerActive()
-  );
+  readonly anyShareActive = computed(() => this.activeStreamers().length > 0);
 
   readonly mainStream = computed(() => {
     if (this.coachPresenterOnly) {
-      return this.voice.screenStreamForRole('coach');
+      const coachShare = this.activeStreamers().find((s) => s.role === 'coach');
+      return coachShare?.stream ?? this.voice.screenStreamForRole('coach');
     }
     const selected = this.selectedFeed();
     if (!selected) return null;
-    return this.voice.screenStreamForRole(selected);
+    return this.voice.screenStreamForUser(selected);
   });
 
   readonly mainFeedLabel = computed(() => {
     if (this.coachPresenterOnly) {
-      return this.coachActive() ? "Coach's Screen" : null;
+      const coachShare = this.activeStreamers().find((s) => s.role === 'coach');
+      return coachShare ? `${coachShare.displayName}'s Stream` : null;
     }
     const selected = this.selectedFeed();
-    if (selected === 'coach') return "Coach's Screen";
-    if (selected === 'player') return "Player's Screen";
-    return null;
+    if (!selected) return null;
+    const share = this.activeStreamers().find((s) => s.userId === selected);
+    return share ? `${share.displayName}'s Stream` : null;
   });
 
   /** Coach broadcasts tool actions; player mirrors via applyRemoteSync. */
@@ -79,29 +78,30 @@ export class StreamReviewStageComponent implements OnDestroy, AfterViewChecked {
     this.role === 'coach' ? this.sessionId : null
   );
 
-  private prevCoachActive = false;
-  private prevPlayerActive = false;
+  private prevActiveShareIds = new Set<string>();
 
   constructor() {
     effect(() => {
-      const coachActive = this.coachActive();
-      const playerActive = this.playerActive();
+      const shares = this.activeStreamers();
+      const ids = new Set(shares.map((s) => s.userId));
 
       untracked(() => {
-        if (coachActive && !this.prevCoachActive) {
-          this.feed.onShareStarted('coach', this.sync);
-        } else if (!coachActive && this.prevCoachActive) {
-          this.feed.onShareStopped('coach', playerActive, this.sync);
+        if (this.coachPresenterOnly) {
+          this.prevActiveShareIds = ids;
+          this.cdr.markForCheck();
+          return;
         }
-
-        if (playerActive && !this.prevPlayerActive) {
-          this.feed.onShareStarted('player', this.sync);
-        } else if (!playerActive && this.prevPlayerActive) {
-          this.feed.onShareStopped('player', coachActive, this.sync);
+        for (const id of ids) {
+          if (!this.prevActiveShareIds.has(id)) {
+            this.feed.onShareStarted(id, this.sync);
+          }
         }
-
-        this.prevCoachActive = coachActive;
-        this.prevPlayerActive = playerActive;
+        for (const id of this.prevActiveShareIds) {
+          if (!ids.has(id)) {
+            this.feed.onShareStopped(id, [...ids], this.sync);
+          }
+        }
+        this.prevActiveShareIds = ids;
         this.cdr.markForCheck();
       });
     });
@@ -125,6 +125,7 @@ export class StreamReviewStageComponent implements OnDestroy, AfterViewChecked {
   }
 
   ngOnDestroy(): void {
+    this.feed.reset();
     if (this.coachPresenterOnly) return;
     if (this.role === 'player') {
       // Keep chunks for now (next prompt uploads); just stop capture.
@@ -133,8 +134,8 @@ export class StreamReviewStageComponent implements OnDestroy, AfterViewChecked {
   }
 
   selectFeed(feed: StreamFeedId): void {
-    if (feed === 'coach' && !this.coachActive()) return;
-    if (feed === 'player' && !this.playerActive()) return;
+    if (this.coachPresenterOnly) return;
+    if (!this.voice.isUserSharing(feed)) return;
     this.feed.chooseFeed(feed, this.sync);
     this.cdr.markForCheck();
   }

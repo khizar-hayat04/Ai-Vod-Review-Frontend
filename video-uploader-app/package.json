@@ -31,6 +31,7 @@
     "@daily-co/daily-js": "^0.91.0",
     "@supabase/supabase-js": "^2.110.7",
     "animejs": "^4.5.0",
+    "fix-webm-duration": "^1.0.6",
     "html2canvas": "^1.4.1",
     "p5": "^1.9.4",
     "qrcode": "^1.5.4",

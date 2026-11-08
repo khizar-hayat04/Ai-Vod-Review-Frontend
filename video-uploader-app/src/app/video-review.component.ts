@@ -1,42 +1,73 @@
 import {
-  Component, Input, ViewChild, ElementRef, AfterViewInit,
-  OnDestroy, OnChanges, SimpleChanges, ChangeDetectorRef, HostListener, inject
+  Component, Input, Output, EventEmitter, ViewChild, ElementRef, AfterViewInit,
+  OnDestroy, OnChanges, SimpleChanges, ChangeDetectorRef, HostListener, inject, signal
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { SafeResourceUrl } from '@angular/platform-browser';
-import { SessionSyncService } from './sessions/session-sync.service';
+import { SessionPhotoOverlay, SessionTextOverlay } from './sessions/session.model';
+import { PresentParticipant, SessionSyncService } from './sessions/session-sync.service';
 import { SessionSyncEvent } from './sessions/session-sync.model';
 import { ExplanationsService, ExplanationRow, explanationDisplayTitle } from './sessions/explanations.service';
 import { ExplanationDrawEventPayload } from './sessions/explanation.model';
-import { SessionNotesService } from './sessions/session-notes.service';
+import { SessionNoteRow, SessionNotesService } from './sessions/session-notes.service';
 import { SessionsService } from './sessions/sessions.service';
 import { RecurringMistakesService } from './sessions/recurring-mistakes.service';
 import { RecurringMistakeMatch } from './sessions/recurring-mistake.model';
 import { AuthService } from './auth/auth.service';
 import { VoiceSessionService } from './voice/voice-session.service';
-import { API_BASE_URL } from './api.config';
+import { DrawToolbarComponent, DrawToolbarTool } from './session/draw-toolbar.component';
+import { PlayerAttributionSelectorComponent } from './session/player-attribution-selector.component';
+import { NativeVideoSource, VideoSource, YouTubeVideoSource } from './session/video-source';
+import { SoloNarrationService } from './session/solo-narration.service';
+import { SoloReviewStateService } from './session/solo-review-state.service';
+
 
 type DrawTool = 'pen' | 'circle' | 'arrow' | 'square';
 type FlagCategory = 'mistake' | 'good_play' | 'question';
 type AnnotationFilter = 'all' | FlagCategory;
 interface DrawPoint { x: number; y: number; }
-interface Stroke { tool: DrawTool; points: DrawPoint[]; color: string; }
+export interface Stroke {
+  tool: DrawTool;
+  points: DrawPoint[];
+  color: string;
+  /** Session-timer seconds when the stroke was finished. Solo reviews only. */
+  timestamp?: number;
+  /** Video playhead seconds when the stroke was drawn. Drives the progress bar and playback. */
+  videoTime?: number;
+  /** Explanation row this stroke belongs to. Set when editing a saved drawing. */
+  explanationId?: string;
+}
 interface Note {
   id: string;
   timestamp: number;
+  /** Video playhead seconds when the note was added. */
+  videoTime: number;
   text: string;
   category: FlagCategory;
+  playerId?: string | null;
+  playerName?: string | null;
   /** Past sessions (workspace numbering) with a similar mistake. */
   priorSessionNumbers?: number[];
 }
-interface Flag { id: string; timestamp: number; category: FlagCategory; }
+interface Flag {
+  id: string;
+  timestamp: number;
+  /** Video playhead seconds when the flag was added. */
+  videoTime: number;
+  category: FlagCategory;
+  playerId?: string | null;
+  playerName?: string | null;
+}
 interface AnnotationItem {
   id: string;
   timestamp: number;
+  videoTime: number;
   text: string;
   category: FlagCategory;
   kind: 'note' | 'flag';
+  playerId?: string | null;
+  playerName?: string | null;
   priorSessionNumbers?: number[];
 }
 interface RecurringAlertState {
@@ -48,13 +79,14 @@ interface RecurringAlertState {
 @Component({
   selector: 'app-video-review',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, DrawToolbarComponent, PlayerAttributionSelectorComponent],
   templateUrl: './video-review.component.html',
   styleUrl: './video-review.component.css'
 })
 export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges {
   /** VOD source. Omit when feeding a live MediaStream instead. */
   @Input() videoUrl: SafeResourceUrl | null = null;
+  @Input() youtubeVideoId: string | null = null;
   /**
    * Live screen-share (or other) MediaStream. When set, bound via srcObject
    * instead of [src]=videoUrl — same player chrome, live source.
@@ -65,6 +97,11 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
    * seek/frame-step/loop/speed locked — same idea as live mirrored watch.
    */
   @Input() liveStreamMode = false;
+  /**
+   * Editor mode strips live-only controls and notes/flags panels while keeping the
+   * playback and scrub logic available for post-session review/editing.
+   */
+  @Input() mode: 'live' | 'editor' = 'live';
   /**
    * Parent already owns the Realtime sync channel (e.g. stream_review lobby).
    * Still broadcasts when syncSessionId is set; skips join/leave.
@@ -77,6 +114,53 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   /** Optional — if omitted, loaded from the session row via syncSessionId. */
   @Input() coachId: string | null = null;
   @Input() playerId: string | null = null;
+  @Input() disableExplanationRecording = false;
+  @Input() soloRecording = false;
+  /** Solo recording: Session timer in seconds, read at the moment of the action. */
+  @Input() sessionClock: (() => number) | null = null;
+  /** Team Review: require an explicit player pick on every note/flag. */
+  @Input() teamReview = false;
+  /** Currently-connected players for the attribution selector. */
+  @Input() attributionPlayers: PresentParticipant[] = [];
+  /** Text annotation overlays on the video */
+  @Input() textOverlays: SessionTextOverlay[] = [];
+  @Output() textOverlaysChange = new EventEmitter<SessionTextOverlay[]>();
+  /** Photo annotation overlays on the video */
+  @Input() photoOverlays: SessionPhotoOverlay[] = [];
+  @Output() photoOverlaysChange = new EventEmitter<SessionPhotoOverlay[]>();
+  /** Split points (milliseconds) for the editor cut system */
+  @Input() splitPoints: number[] = [];
+  @Output() splitPointsChange = new EventEmitter<number[]>();
+  /** Section selection and deletion */
+  @Input() hasSelectedSection = false;
+  @Output() deleteSection = new EventEmitter<void>();
+  /** Video edits undo */
+  @Input() canUndo = false;
+  @Output() undoEdit = new EventEmitter<void>();
+  /** Notes and flags for the open session, after a persisted edit. */
+  @Output() sessionNotesChange = new EventEmitter<SessionNoteRow[]>();
+  /** Saved drawings after a persisted edit. */
+  @Output() explanationsChange = new EventEmitter<ExplanationRow[]>();
+  /** Timeline override time & duration for editor mode */
+  @Input() timelineDuration?: number;
+  @Input() timelineCurrentTime?: number;
+  @Output() timeUpdate = new EventEmitter<number>();
+  @Output() loadedMetadata = new EventEmitter<number>();
+  /** Editor mode: emitted when user wants to add an image/video to the main timeline. */
+  @Output() addMediaRequest = new EventEmitter<void>();
+  /** Editor mode: active inserted media to display on the video stage */
+  @Input() activeInsertedMedia?: { name: string; url: string; durationMs: number; type: 'image' | 'video'; originalDurationMs?: number; trimStartMs?: number } | null;
+  /** Editor mode: current playback/seek time in seconds within the active inserted media */
+  @Input() activeInsertedMediaTime = 0;
+  /** Editor mode: emitted when user drags the editor seek bar */
+  @Output() timelineSeek = new EventEmitter<number>();
+  /** Emitted when playback starts (true) or pauses (false) */
+  @Output() playbackStateChange = new EventEmitter<boolean>();
+  /** Emitted when inserted video time updates */
+  @Output() insertedMediaTimeUpdate = new EventEmitter<number>();
+  /** Emitted when inserted video finishes playing its content */
+  @Output() insertedMediaEnded = new EventEmitter<void>();
+
 
   private readonly sessionSync = inject(SessionSyncService);
   private readonly voice = inject(VoiceSessionService);
@@ -85,6 +169,9 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   private readonly sessions = inject(SessionsService);
   private readonly recurringMistakes = inject(RecurringMistakesService);
   private readonly auth = inject(AuthService);
+  private readonly soloNarration = inject(SoloNarrationService);
+  private readonly soloReview = inject(SoloReviewStateService);
+  private soloReviewStateRestored = false;
 
   /** Resolved pair ids used for recurring-check (inputs or session lookup). */
   private resolvedCoachId: string | null = null;
@@ -111,6 +198,15 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     !this.liveStreamMode;
   readonly screenSharing = this.voice.isScreenSharing;
   readonly screenShareError = this.voice.screenShareError;
+  readonly narrationRecording = this.soloNarration.isRecording;
+  readonly narrationMuted = this.soloNarration.isMuted;
+  readonly narrationRecordingMs = this.soloNarration.recordingMs;
+  readonly narrationError = this.soloNarration.error;
+  readonly soloScreenStream = signal<MediaStream | null>(null);
+  readonly soloScreenShareError = signal<string | null>(null);
+  readonly soloScreenShareAudioNotice = signal<string | null>(null);
+  readonly soloScreenShareStarting = signal(false);
+  readonly activeSource = signal<'video' | 'screen'>('video');
   /** Player pressed "Ask a question" — shown briefly on the coach live view. */
   playerAskingQuestion = false;
   private askingQuestionTimer: ReturnType<typeof setTimeout> | null = null;
@@ -118,17 +214,56 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   @ViewChild('videoStage') videoStageRef!: ElementRef<HTMLDivElement>;
   @ViewChild('videoWrapper') videoWrapperRef!: ElementRef<HTMLDivElement>;
   @ViewChild('videoEl') videoElRef!: ElementRef<HTMLVideoElement>;
+  @ViewChild('soloScreenVideo') soloScreenVideoRef?: ElementRef<HTMLVideoElement>;
+  @ViewChild('insertedMediaVideoEl') insertedMediaVideoElRef?: ElementRef<HTMLVideoElement>;
+  @ViewChild('youtubeVideoHost') youtubeVideoHostRef?: ElementRef<HTMLDivElement>;
   @ViewChild('canvasEl') canvasElRef!: ElementRef<HTMLCanvasElement>;
   @ViewChild('controlsBar') controlsBarRef!: ElementRef<HTMLDivElement>;
+  @ViewChild('textToolBtn') textToolBtnRef?: ElementRef<HTMLButtonElement>;
+  @ViewChild('photoToolBtn') photoToolBtnRef?: ElementRef<HTMLButtonElement>;
   @ViewChild('sideNoteInput') sideNoteInputRef?: ElementRef<HTMLInputElement>;
   @ViewChild('panelNoteInput') panelNoteInputRef?: ElementRef<HTMLInputElement>;
+  @ViewChild(DrawToolbarComponent) drawToolbar?: DrawToolbarComponent;
 
   isPlaying = false;
+  /** True once the inserted video has a decoded frame. Until then the previous frame stays visible. */
+  insertedMediaReady = false;
   currentTime = 0;
   duration = 0;
+  /** Programmatic source/insert pauses should not be reported as a user pause. */
+  private suppressPlaybackEvents = 0;
+  /** Seek/play requested for the inserted video before its element has metadata. */
+  private pendingInsertedSec: number | null = null;
+  private pendingInsertedPlay = false;
+
+  /** Timestamp source for annotations (flags/notes/explanations). Seconds. */
+  get effectiveTimestamp(): number {
+    if (this.soloRecording) {
+      const clock = this.sessionClock?.();
+      if (typeof clock === 'number' && Number.isFinite(clock)) return Math.max(0, clock);
+      return this.soloNarration.elapsedRecordingMs() / 1000;
+    }
+    return this.currentTime;
+  }
   playbackRate = 1;
-  readonly speedOptions = [0.5, 1, 1.5, 2] as const;
+  readonly speedOptions = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 8] as const;
   isSpeedMenuOpen = false;
+  speedPanelLeft = 0;
+  speedPanelBottom = 80;
+
+  get speedSliderIndex(): number {
+    const opts = this.speedOptions as readonly number[];
+    const idx = opts.indexOf(this.playbackRate);
+    return idx >= 0 ? idx : opts.indexOf(1);
+  }
+
+  readonly speedTickLabels = [
+    { index: 0, label: '0.25x' },
+    { index: 3, label: '1x' },
+    { index: 6, label: '2x' },
+    { index: 8, label: '4x' },
+    { index: 9, label: '8x' },
+  ] as const;
   isDrawMode = false;
   isFullscreen = false;
   isToolbarOpen = false;
@@ -146,7 +281,9 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   zoomOffsetY = 0;
   volume = 1;
   isMuted = false;
-  currentTool: DrawTool = 'pen';
+  currentTool: DrawToolbarTool = 'pen';
+  /** Team Review: which connected player the next note/flag is about. None until picked. */
+  selectedPlayerId: string | null = null;
   readonly drawColors = [
     { id: 'white', label: 'White', value: '#f5f5f5' },
     { id: 'red', label: 'Red', value: '#e74c3c' },
@@ -170,6 +307,15 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   annotationItems: AnnotationItem[] = [];
   /** Saved coach explanations for this live session (progress-bar markers). */
   explanationMarkers: ExplanationRow[] = [];
+  /** Explanation currently being edited in the session editor. */
+  editingExplanationId: string | null = null;
+  editingAnnotationId: string | null = null;
+  private readonly boundExplanationIds = new Set<string>();
+  /** Drawings kept for playback after an explanation save clears the canvas. */
+  private savedPlaybackStrokes: Stroke[] = [];
+  private explanationsLoaded = false;
+  private drawingPersistChain: Promise<void> = Promise.resolve();
+  private noteEditCommit = false;
   newNoteText = '';
   lastAnnotationMessage = '';
 
@@ -181,27 +327,78 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   isFlagMenuOpen = false;
   isShortcutsHelpOpen = false;
 
-  /**
-   * Local explanation recording (mic + draw buffer). Independent of Daily voice.
-   * Only available on live host sessions (syncSessionId set).
-   */
-  isExplanationRecording = false;
-  /** True after Stop for Save until upload/insert succeeds or Discard. */
-  explanationPendingSave = false;
-  /** Title prompt shown after Save, before upload. */
-  explanationAwaitingTitle = false;
-  explanationTitleDraft = '';
-  explanationSaving = false;
-  explanationRecordError: string | null = null;
-  /** Gameplay video.currentTime (seconds) when Record was pressed. */
-  explanationVideoTimestamp = 0;
-  private explanationRecordStartMs = 0;
-  private explanationDurationSeconds = 0;
-  private explanationDrawBuffer: ExplanationDrawEventPayload[] = [];
-  private explanationAudioChunks: Blob[] = [];
-  private explanationPendingAudio: Blob | null = null;
-  private explanationMediaRecorder: MediaRecorder | null = null;
-  private explanationMicStream: MediaStream | null = null;
+  // ---- Text Annotations ----
+  isTextModalOpen = false;
+  editingTextOverlayId: string | null = null;
+  selectedTextOverlayId: string | null = null;
+  textModalContent = '';
+  textModalStartTimeStr = '00:00';
+  textModalEndTimeStr = '00:05';
+  textModalColor: string = '#ffffff';
+  textModalLeft = 0;
+  textModalBottom = 80;
+  private wasPlayingBeforeModal = false;
+
+  // ---- Photo Annotations ----
+  selectedPhotoOverlayId: string | null = null;
+  @ViewChild('photoFileInput') photoFileInputRef?: ElementRef<HTMLInputElement>;
+
+  // ---- Photo Modal (two-step: upload → duration) ----
+  isPhotoModalOpen = false;
+  photoModalStep: 'upload' | 'duration' = 'upload';
+  /** Base64 data URL of the image selected in step 1. */
+  photoModalDataUrl: string | null = null;
+  photoModalWidthPct = 0;
+  photoModalHeightPct = 0;
+  photoModalLeft = 0;
+  photoModalBottom = 80;
+
+  readonly textAnnotationColors = [
+    { id: 'white', label: 'White', value: '#ffffff' },
+    { id: 'black', label: 'Black', value: '#000000' },
+    { id: 'red', label: 'Red', value: '#ef4444' },
+  ] as const;
+
+  get parsedStartTime(): number | null {
+    return this.parseTimeToSeconds(this.textModalStartTimeStr);
+  }
+
+  get parsedEndTime(): number | null {
+    return this.parseTimeToSeconds(this.textModalEndTimeStr);
+  }
+
+  get isTimeRangeValid(): boolean {
+    const start = this.parsedStartTime;
+    const end = this.parsedEndTime;
+    return start !== null && end !== null && end > start;
+  }
+
+  get textModalDurationLabel(): string {
+    const start = this.parsedStartTime;
+    const end = this.parsedEndTime;
+    if (start === null || end === null) {
+      return 'Invalid timestamp format';
+    }
+    if (end <= start) {
+      return 'End time must be after start time';
+    }
+    const diff = end - start;
+    const rounded = Math.round(diff * 10) / 10;
+    const unit = rounded === 1 ? 'second' : 'seconds';
+    return `Duration: ${rounded} ${unit}`;
+  }
+
+  get isTextModalSaveValid(): boolean {
+    return (
+      this.textModalContent.trim().length > 0 &&
+      this.isTimeRangeValid
+    );
+  }
+
+  get isPhotoModalSaveValid(): boolean {
+    return !!this.photoModalDataUrl && this.isTimeRangeValid;
+  }
+
 
   readonly shortcutRows: Array<{ keys: string; action: string }> = [
     { keys: 'Space', action: 'Play / Pause' },
@@ -251,6 +448,9 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   private liveEpochMs: number | null = null;
   private liveTickTimer: ReturnType<typeof setInterval> | null = null;
   private boundMediaStream: MediaStream | null = null;
+  private videoSource: VideoSource | null = null;
+  private sourceSubscriptions: Array<() => void> = [];
+  private destroyed = false;
 
   constructor(private cdr: ChangeDetectorRef) {}
 
@@ -264,16 +464,67 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     if (changes['playerId'] && this.playerId?.trim()) {
       this.resolvedPlayerId = this.playerId.trim();
     }
+    if (changes['attributionPlayers'] && this.selectedPlayerId) {
+      const stillPresent = this.attributionPlayers.some(
+        (p) => p.userId === this.selectedPlayerId
+      );
+      if (!stillPresent) this.selectedPlayerId = null;
+    }
+    if (changes['activeInsertedMedia']) {
+      const prev = changes['activeInsertedMedia'].previousValue as { url?: string; type?: string } | null | undefined;
+      const next = this.activeInsertedMedia;
+      const identityChanged = !next || !prev || prev.url !== next.url || prev.type !== next.type;
+      if (identityChanged) {
+        this.insertedMediaReady = next?.type === 'image';
+      }
+    }
+    if (
+      changes['activeInsertedMediaTime'] &&
+      this.pendingInsertedSec == null &&
+      this.insertedMediaVideoElRef?.nativeElement
+    ) {
+      const el = this.insertedMediaVideoElRef.nativeElement;
+      // Only seek if substantial jump/scrubbing to avoid interrupting active playback
+      if (Math.abs(el.currentTime - this.activeInsertedMediaTime) > 0.25) {
+        el.currentTime = this.activeInsertedMediaTime;
+      }
+    }
   }
 
   ngAfterViewInit(): void {
     const canvas = this.canvasElRef.nativeElement;
     this.ctx = canvas.getContext('2d')!;
     this.resizeObserver = new ResizeObserver(() => this.syncCanvasSize());
-    this.resizeObserver.observe(this.videoElRef.nativeElement);
+    const mediaElement = this.videoElRef?.nativeElement ?? this.youtubeVideoHostRef?.nativeElement;
+    if (mediaElement) this.resizeObserver.observe(mediaElement);
+    if (this.youtubeVideoId && this.youtubeVideoHostRef) {
+      void YouTubeVideoSource.create(this.youtubeVideoHostRef.nativeElement, this.youtubeVideoId).then((source) => {
+        this.videoSource = source;
+        this.sourceSubscriptions = [
+          source.onReady(() => this.onLoadedMetadata()),
+          source.onTimeUpdate(() => this.onTimeUpdate()),
+          source.onPlay(() => this.onPlay()),
+          source.onPause(() => this.onPause()),
+        ];
+      });
+    } else if (this.videoElRef) {
+      this.videoSource = new NativeVideoSource(this.videoElRef.nativeElement);
+      if (this.soloRecording && this.syncSessionId) {
+        void this.soloNarration.start(
+          this.syncSessionId,
+          this.videoElRef.nativeElement,
+          this.canvasElRef.nativeElement,
+          () =>
+            this.activeSource() === 'screen'
+              ? this.soloScreenVideoRef?.nativeElement ?? null
+              : this.videoElRef.nativeElement
+        );
+      }
+    }
     this.syncCanvasSize();
     this.syncAnnotations();
     document.addEventListener('fullscreenchange', this.onFullscreenChange);
+    window.addEventListener('resize', this.onWindowResize);
     // Observe controls bar size to dynamically compute panel bottom offset
     try {
       this.controlsResizeObserver = new ResizeObserver(() => {
@@ -311,10 +562,15 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
+    this.stopSoloScreenSharing();
+    this.sourceSubscriptions.forEach((unsubscribe) => unsubscribe());
+    this.videoSource?.destroy();
     this.hideExplanationMarkerTooltip();
     this.stopLiveClock();
     this.resizeObserver?.disconnect();
     document.removeEventListener('fullscreenchange', this.onFullscreenChange);
+    window.removeEventListener('resize', this.onWindowResize);
     this.controlsResizeObserver?.disconnect();
     this.stopLoopMonitor();
     this.clearZoomChord();
@@ -323,25 +579,58 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       clearTimeout(this.askingQuestionTimer);
       this.askingQuestionTimer = null;
     }
-    void this.resetExplanationState();
     try { window.removeEventListener('resize', this.updateControlsHeight); } catch {}
     if (this.syncSessionId && !this.externalSync) {
       void this.sessionSync.leave();
     }
   }
 
-  /** Show Record controls only on coach live host (has sync session). */
-  get showExplanationRecord(): boolean {
-    return !!this.syncSessionId;
+  onDrawOpenChange(open: boolean): void {
+    this.isToolbarOpen = open;
+    this.isDrawMode = open;
+    if (open) {
+      this.isFlagMenuOpen = false;
+      this.isLoopMenuOpen = false;
+      this.showZoomPresetMenu = false;
+      this.isZoomMode = false;
+      this.zoomSelectionActive = false;
+      this.zoomSelectionCenter = null;
+      this.isSpeedMenuOpen = false;
+      this.videoElRef?.nativeElement.pause();
+      this.syncCanvasSize();
+    }
+    this.cdr.markForCheck();
   }
 
-  /** Discard/Save/title visible while capturing or waiting to upload after a failed/retryable stop. */
-  get showExplanationSaveControls(): boolean {
-    return (
-      this.isExplanationRecording ||
-      this.explanationPendingSave ||
-      this.explanationAwaitingTitle
-    );
+  onDrawToolChange(tool: DrawToolbarTool): void {
+    this.currentTool = tool;
+    this.isDrawMode = true;
+    this.cdr.markForCheck();
+  }
+
+  onDrawColorChange(color: string): void {
+    this.currentColor = color;
+    this.isDrawMode = true;
+    this.cdr.markForCheck();
+  }
+
+  onToolbarExplanationSaved(row: ExplanationRow): void {
+    const pinned = this.strokes
+      .filter((stroke) => this.strokePlaybackTime(stroke) != null)
+      .map((stroke) => ({
+        ...stroke,
+        explanationId: row.id,
+        videoTime: stroke.videoTime ?? this.currentTime,
+        points: stroke.points.map((point) => ({ x: point.x, y: point.y })),
+      }));
+    this.savedPlaybackStrokes = [...this.savedPlaybackStrokes, ...pinned];
+    this.upsertExplanationMarker(row);
+    this.broadcastSync({
+      type: 'explanation_saved',
+      id: row.id,
+      video_timestamp: row.video_timestamp,
+    });
+    this.cdr.markForCheck();
   }
 
   explanationMarkerTitle(exp: ExplanationRow): string {
@@ -350,7 +639,12 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
 
   /** Instant custom tooltip (replaces native title= delay). */
   explanationMarkerTooltip: { text: string; left: number; top: number } | null = null;
+  annotationMarkerTooltip: { text: string; left: number; top: number } | null = null;
   private explanationMarkerTooltipRaf: number | null = null;
+
+  /** Tooltip for text overlay timeline markers. */
+  textOverlayMarkerTooltip: { text: string; left: number; top: number } | null = null;
+  private textOverlayMarkerTooltipRaf: number | null = null;
 
   showExplanationMarkerTooltip(event: Event, exp: ExplanationRow): void {
     const marker = event.currentTarget as HTMLElement | null;
@@ -384,6 +678,37 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     this.cdr.markForCheck();
   }
 
+  showTextOverlayMarkerTooltip(event: Event, overlay: SessionTextOverlay): void {
+    const marker = event.currentTarget as HTMLElement | null;
+    if (!marker) return;
+    const rect = marker.getBoundingClientRect();
+    const startLabel = this.formatTime(overlay.start_ms / 1000);
+    const endLabel = this.formatTime(overlay.end_ms / 1000);
+    const text = `«${overlay.text}»  ${startLabel} – ${endLabel}`;
+    this.textOverlayMarkerTooltip = {
+      text,
+      left: rect.left + rect.width / 2,
+      top: rect.top - 8,
+    };
+    this.cdr.markForCheck();
+    if (this.textOverlayMarkerTooltipRaf != null) {
+      cancelAnimationFrame(this.textOverlayMarkerTooltipRaf);
+    }
+    this.textOverlayMarkerTooltipRaf = requestAnimationFrame(() => {
+      this.textOverlayMarkerTooltipRaf = null;
+    });
+  }
+
+  hideTextOverlayMarkerTooltip(): void {
+    if (this.textOverlayMarkerTooltipRaf != null) {
+      cancelAnimationFrame(this.textOverlayMarkerTooltipRaf);
+      this.textOverlayMarkerTooltipRaf = null;
+    }
+    if (!this.textOverlayMarkerTooltip) return;
+    this.textOverlayMarkerTooltip = null;
+    this.cdr.markForCheck();
+  }
+
   private clampExplanationMarkerTooltip(marker: HTMLElement): void {
     if (!this.explanationMarkerTooltip) return;
     const tip = marker
@@ -407,198 +732,6 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     }
   }
 
-  async startExplanationRecording(event?: MouseEvent): Promise<void> {
-    if (event) event.stopPropagation();
-    if (
-      !this.showExplanationRecord ||
-      this.isExplanationRecording ||
-      this.explanationPendingSave ||
-      this.explanationSaving
-    ) {
-      return;
-    }
-
-    this.explanationRecordError = null;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      this.explanationMicStream = stream;
-      this.explanationAudioChunks = [];
-      this.explanationDrawBuffer = [];
-      this.explanationPendingAudio = null;
-      this.explanationPendingSave = false;
-      this.explanationDurationSeconds = 0;
-
-      const mimeType = this.pickAudioMimeType();
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
-      this.explanationMediaRecorder = recorder;
-      recorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) {
-          this.explanationAudioChunks.push(e.data);
-        }
-      };
-      recorder.start(250);
-
-      const video = this.videoElRef?.nativeElement;
-      this.explanationVideoTimestamp = video?.currentTime ?? 0;
-      this.explanationRecordStartMs = performance.now();
-      this.isExplanationRecording = true;
-
-      console.log('[explanation] recording started', {
-        video_timestamp: this.explanationVideoTimestamp,
-        mimeType: recorder.mimeType,
-      });
-    } catch (err) {
-      console.error('[explanation] mic / MediaRecorder failed (full error):', err);
-      this.explanationRecordError =
-        this.formatExplanationError(err) || 'Microphone access failed';
-      this.releaseExplanationMic();
-    } finally {
-      this.cdr.markForCheck();
-    }
-  }
-
-  /** Stop capture, release mic, clear buffers — no upload / no DB row. */
-  async discardExplanationRecording(event?: MouseEvent): Promise<void> {
-    if (event) event.stopPropagation();
-    if (this.explanationSaving) return;
-    if (!this.isExplanationRecording && !this.explanationPendingSave) return;
-
-    console.log('[explanation] discarded', {
-      bufferedDrawEvents: this.explanationDrawBuffer.length,
-      video_timestamp: this.explanationVideoTimestamp,
-      hadPendingAudio: !!this.explanationPendingAudio,
-    });
-    await this.resetExplanationState();
-    this.cdr.markForCheck();
-  }
-
-  /**
-   * First Save click: stop capture and show optional title prompt.
-   * Confirm (with or without title) runs the actual upload + insert.
-   */
-  async saveExplanationRecording(event?: MouseEvent): Promise<void> {
-    if (event) event.stopPropagation();
-    if (this.explanationSaving || this.explanationAwaitingTitle) return;
-    if (!this.isExplanationRecording && !this.explanationPendingSave) return;
-
-    this.explanationRecordError = null;
-    try {
-      if (this.isExplanationRecording) {
-        await this.finalizeExplanationCapture();
-      }
-      if (!this.explanationPendingAudio || this.explanationPendingAudio.size === 0) {
-        throw new Error('No audio was recorded — try recording again.');
-      }
-      this.explanationAwaitingTitle = true;
-      this.explanationTitleDraft = '';
-    } catch (err) {
-      console.error('[explanation] prepare save failed:', err);
-      this.explanationRecordError = this.formatExplanationError(err);
-      this.explanationPendingSave = true;
-      this.isExplanationRecording = false;
-    } finally {
-      this.cdr.markForCheck();
-    }
-  }
-
-  onExplanationTitleInput(event: Event): void {
-    this.explanationTitleDraft = (event.target as HTMLInputElement).value;
-  }
-
-  /** Confirm title (empty allowed) → upload + insert. */
-  async confirmExplanationSave(event?: MouseEvent): Promise<void> {
-    if (event) event.stopPropagation();
-    if (this.explanationSaving) return;
-    if (!this.explanationAwaitingTitle && !this.explanationPendingSave) return;
-
-    const sessionId = this.syncSessionId;
-    const coachId = this.auth.user()?.id;
-    if (!sessionId || !coachId) {
-      this.explanationRecordError = 'Missing session or coach identity — cannot save.';
-      this.cdr.markForCheck();
-      return;
-    }
-
-    this.explanationSaving = true;
-    this.explanationRecordError = null;
-    this.cdr.markForCheck();
-
-    try {
-      if (this.isExplanationRecording) {
-        await this.finalizeExplanationCapture();
-      }
-
-      const audioBlob = this.explanationPendingAudio;
-      if (!audioBlob || audioBlob.size === 0) {
-        throw new Error('No audio was recorded — try recording again.');
-      }
-
-      const title = this.explanationTitleDraft.trim() || null;
-      const audioUrl = await this.uploadExplanationAudio(sessionId, audioBlob);
-      const row = await this.explanations.createExplanation({
-        sessionId,
-        videoTimestamp: this.explanationVideoTimestamp,
-        durationSeconds: this.explanationDurationSeconds,
-        audioUrl,
-        drawEvents: [...this.explanationDrawBuffer],
-        title,
-      });
-
-      console.log('[explanation] saved', row);
-      this.upsertExplanationMarker(row);
-      this.broadcastSync({
-        type: 'explanation_saved',
-        id: row.id,
-        video_timestamp: row.video_timestamp,
-      });
-      // Wipe live canvas (and broadcast draw_clear) — stored draw_events already saved above.
-      this.clearDrawing();
-      await this.resetExplanationState();
-    } catch (err) {
-      console.error('[explanation] save failed (full error object):', err);
-      const message = this.formatExplanationError(err);
-      this.explanationRecordError = message || 'Save failed — you can retry.';
-      // Keep pending blob + draw events + title draft for retry.
-      this.explanationPendingSave = true;
-      this.explanationAwaitingTitle = true;
-      this.isExplanationRecording = false;
-    } finally {
-      this.explanationSaving = false;
-      this.cdr.markForCheck();
-    }
-  }
-
-  /** Extract a human-readable message from Error / PostgrestError / plain objects. */
-  private formatExplanationError(err: unknown): string {
-    if (err == null) return 'Unknown error';
-    if (typeof err === 'string') return err;
-    if (err instanceof Error && err.message && err.message !== '[object Object]') {
-      return err.message;
-    }
-    if (typeof err === 'object') {
-      const obj = err as Record<string, unknown>;
-      const parts = [
-        typeof obj['message'] === 'string' ? obj['message'] : null,
-        typeof obj['error'] === 'string' ? obj['error'] : null,
-        typeof obj['details'] === 'string' ? obj['details'] : null,
-        typeof obj['hint'] === 'string' ? obj['hint'] : null,
-        typeof obj['code'] === 'string' || typeof obj['code'] === 'number'
-          ? `code=${obj['code']}`
-          : null,
-        typeof obj['status'] === 'number' ? `status=${obj['status']}` : null,
-        typeof obj['statusText'] === 'string' ? obj['statusText'] : null,
-      ].filter((p): p is string => !!p && p !== '[object Object]');
-      if (parts.length > 0) return parts.join(' | ');
-      try {
-        return JSON.stringify(err);
-      } catch {
-        // fall through
-      }
-    }
-    return 'Save failed — see console for details';
-  }
 
   /** Expose the main <video> for stream_review canvas capture. */
   getVideoElement(): HTMLVideoElement | null {
@@ -669,7 +802,14 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
         if (event.kind === 'flag' || !event.text) {
           this.flags = [
             ...this.flags,
-            { id: event.id, timestamp: event.timestamp, category: event.category },
+            {
+              id: event.id,
+              timestamp: event.timestamp,
+              videoTime: event.timestamp,
+              category: event.category,
+              playerId: event.playerId ?? null,
+              playerName: event.playerName ?? null,
+            },
           ];
         } else {
           this.notes = [
@@ -677,8 +817,11 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
             {
               id: event.id,
               timestamp: event.timestamp,
+              videoTime: event.timestamp,
               text: event.text,
               category: event.category,
+              playerId: event.playerId ?? null,
+              playerName: event.playerName ?? null,
             },
           ];
         }
@@ -772,17 +915,316 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   };
 
   private syncCanvasSize() {
-    const video = this.videoElRef.nativeElement;
+    const video = this.videoElRef?.nativeElement;
+    const host = this.youtubeVideoHostRef?.nativeElement;
     const canvas = this.canvasElRef.nativeElement;
-    canvas.width = video.clientWidth;
-    canvas.height = video.clientHeight;
+    canvas.width = video?.clientWidth ?? host?.clientWidth ?? 0;
+    canvas.height = video?.clientHeight ?? host?.clientHeight ?? 0;
     this.redrawStrokes();
   }
 
   // ---- Playback ----
   togglePlay() {
-    const video = this.videoElRef.nativeElement;
-    video.paused ? video.play() : video.pause();
+    if (this.isSoloScreenActive) return;
+    if (this.isPlaying) {
+      this.pause();
+    } else {
+      void this.play();
+    }
+  }
+
+  pause(): void {
+    this.pendingInsertedPlay = false;
+    this.isPlaying = false;
+    this.playbackStateChange.emit(false);
+
+    if (this.videoSource) {
+      this.videoSource.pause();
+    }
+    const video = this.videoElRef?.nativeElement;
+    if (video && !video.paused) {
+      video.pause();
+    }
+    const insertedVideo = this.insertedMediaVideoElRef?.nativeElement;
+    if (insertedVideo && !insertedVideo.paused) {
+      insertedVideo.pause();
+    }
+    this.cdr.markForCheck();
+  }
+
+  play(): Promise<void> | void {
+    if (this.mode === 'editor' && this.activeInsertedMedia) {
+      // Pause the source without reporting a user pause — that event was
+      // clearing playback intent before the inserted clip could start.
+      this.withSuppressedPlaybackEvents(() => {
+        const sourceVideo = this.videoElRef?.nativeElement;
+        if (sourceVideo && !sourceVideo.paused) sourceVideo.pause();
+        this.videoSource?.pause();
+      });
+      this.isPlaying = true;
+      this.playbackStateChange.emit(true);
+
+      if (this.activeInsertedMedia.type === 'video') {
+        const insertedVideo = this.insertedMediaVideoElRef?.nativeElement;
+        if (insertedVideo) {
+          insertedVideo.volume = this.volume;
+          insertedVideo.muted = this.isMuted;
+          insertedVideo.playbackRate = this.playbackRate;
+          const target = Number.isFinite(this.activeInsertedMediaTime) ? this.activeInsertedMediaTime : 0;
+          this.pendingInsertedSec = Math.max(0, target);
+          this.pendingInsertedPlay = true;
+          this.applyPendingInsertedPlayback();
+          this.cdr.markForCheck();
+          return;
+        }
+      }
+      this.cdr.markForCheck();
+      return;
+    }
+
+    if (this.videoSource) {
+      this.isPlaying = true;
+      this.playbackStateChange.emit(true);
+      return this.videoSource.play();
+    }
+    const video = this.videoElRef?.nativeElement;
+    if (video && video.paused) {
+      this.isPlaying = true;
+      this.playbackStateChange.emit(true);
+      return video.play();
+    }
+  }
+
+  pauseSourceVideo(): void {
+    this.withSuppressedPlaybackEvents(() => {
+      const video = this.videoElRef?.nativeElement;
+      if (video && !video.paused) video.pause();
+      this.videoSource?.pause();
+    });
+  }
+
+  pauseInsertedMediaVideo(): void {
+    this.withSuppressedPlaybackEvents(() => {
+      const insertedVideo = this.insertedMediaVideoElRef?.nativeElement;
+      if (insertedVideo && !insertedVideo.paused) insertedVideo.pause();
+    });
+  }
+
+  seekInsertedMediaTo(seconds: number): void {
+    const insertedVideo = this.insertedMediaVideoElRef?.nativeElement;
+    if (insertedVideo && Number.isFinite(seconds)) {
+      insertedVideo.currentTime = Math.max(0, seconds);
+    }
+  }
+
+  getSourceCurrentTime(): number {
+    return this.videoSource?.getCurrentTime() ?? this.videoElRef?.nativeElement.currentTime ?? 0;
+  }
+
+  getInsertedCurrentTime(): number | null {
+    const el = this.insertedMediaVideoElRef?.nativeElement;
+    if (!el || !Number.isFinite(el.currentTime)) return null;
+    return el.currentTime;
+  }
+
+  isInsertedVideoPaused(): boolean {
+    const el = this.insertedMediaVideoElRef?.nativeElement;
+    return !el || el.paused;
+  }
+
+  /** Pause whichever element is running without treating it as a user pause. */
+  holdOutgoingMedia(): void {
+    this.withSuppressedPlaybackEvents(() => {
+      const source = this.videoElRef?.nativeElement;
+      if (source && !source.paused) source.pause();
+      this.videoSource?.pause();
+      const inserted = this.insertedMediaVideoElRef?.nativeElement;
+      if (inserted && !inserted.paused) inserted.pause();
+    });
+  }
+
+  /** Play the main source at a local timestamp. Does not consult inserted-media state. */
+  showSourceClip(sourceSec: number, play: boolean): void {
+    this.pendingInsertedPlay = false;
+    this.pendingInsertedSec = null;
+    this.withSuppressedPlaybackEvents(() => {
+      const inserted = this.insertedMediaVideoElRef?.nativeElement;
+      if (inserted && !inserted.paused) inserted.pause();
+    });
+    const seconds = Math.max(0, sourceSec);
+    if (this.videoSource) this.videoSource.seek(seconds);
+    else if (this.videoElRef) this.videoElRef.nativeElement.currentTime = seconds;
+    this.currentTime = seconds;
+    this.isPlaying = play;
+    const video = this.videoElRef?.nativeElement;
+    if (play) {
+      if (!video || video.paused) {
+        const pending = this.videoSource ? this.videoSource.play() : video?.play();
+        void pending?.catch(() => undefined);
+      }
+    } else {
+      this.withSuppressedPlaybackEvents(() => {
+        if (video && !video.paused) video.pause();
+        this.videoSource?.pause();
+      });
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Play an inserted video at a local source timestamp. */
+  showInsertedClip(sourceSec: number, play: boolean): void {
+    this.withSuppressedPlaybackEvents(() => {
+      const source = this.videoElRef?.nativeElement;
+      if (source && !source.paused) source.pause();
+      this.videoSource?.pause();
+    });
+    this.pendingInsertedSec = Math.max(0, sourceSec);
+    this.pendingInsertedPlay = play;
+    this.isPlaying = play;
+    this.applyPendingInsertedPlayback();
+    this.cdr.markForCheck();
+  }
+
+  /** Hold an inserted image. The editor clock advances the timeline for its duration. */
+  showInsertedImage(play: boolean): void {
+    this.pendingInsertedPlay = false;
+    this.pendingInsertedSec = null;
+    this.withSuppressedPlaybackEvents(() => {
+      const source = this.videoElRef?.nativeElement;
+      if (source && !source.paused) source.pause();
+      this.videoSource?.pause();
+      const inserted = this.insertedMediaVideoElRef?.nativeElement;
+      if (inserted && !inserted.paused) inserted.pause();
+    });
+    this.isPlaying = play;
+    this.cdr.markForCheck();
+  }
+
+  /** True when the source file itself has finished, as opposed to a mid-timeline cut. */
+  private isEditorSourceAtEnd(): boolean {
+    const video = this.videoElRef?.nativeElement;
+    if (!video) return false;
+    if (video.ended) return true;
+    const duration = video.duration;
+    if (!Number.isFinite(duration) || duration <= 0) return false;
+    return video.currentTime >= duration - 0.05;
+  }
+
+  private withSuppressedPlaybackEvents(fn: () => void): void {
+    this.suppressPlaybackEvents++;
+    try {
+      fn();
+    } finally {
+      this.suppressPlaybackEvents--;
+    }
+  }
+
+  private applyPendingInsertedPlayback(): void {
+    const el = this.insertedMediaVideoElRef?.nativeElement;
+    if (!el) return;
+    el.volume = this.volume;
+    el.muted = this.isMuted;
+    el.playbackRate = this.playbackRate;
+
+    const target = this.pendingInsertedSec;
+    const hasMetadata = el.readyState >= HTMLMediaElement.HAVE_METADATA;
+    if (!hasMetadata) {
+      if (this.pendingInsertedPlay) this.isPlaying = true;
+      return;
+    }
+
+    if (target != null && Math.abs((el.currentTime || 0) - target) > 0.04) {
+      try {
+        el.currentTime = target;
+      } catch {
+        // Seek is retried from loadedmetadata / canplay.
+      }
+    } else if (target == null && Number.isFinite(this.activeInsertedMediaTime) && this.activeInsertedMediaTime >= 0) {
+      if (Math.abs(el.currentTime - this.activeInsertedMediaTime) > 0.25) {
+        try { el.currentTime = this.activeInsertedMediaTime; } catch { /* ignore */ }
+      }
+    }
+
+    const shouldPlay = this.pendingInsertedPlay;
+    if (shouldPlay) {
+      if (el.paused) void el.play().catch(() => undefined);
+    } else if (!el.paused) {
+      this.withSuppressedPlaybackEvents(() => el.pause());
+    }
+  }
+
+  onInsertedMediaPlay(): void {
+    this.isPlaying = true;
+    this.playbackStateChange.emit(true);
+    this.cdr.markForCheck();
+  }
+
+  onInsertedMediaPause(): void {
+    if (this.suppressPlaybackEvents > 0) return;
+    if (this.mode === 'editor' && this.activeInsertedMedia?.type === 'video') {
+      const el = this.insertedMediaVideoElRef?.nativeElement;
+      // Reaching the end pauses the element; the editor continues into the next clip.
+      if (el?.ended) return;
+      if (el?.paused && this.isPlaying) {
+        this.isPlaying = false;
+        this.playbackStateChange.emit(false);
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  onInsertedMediaTimeUpdate(): void {
+    const el = this.insertedMediaVideoElRef?.nativeElement;
+    if (!el) return;
+    this.insertedMediaTimeUpdate.emit(el.currentTime);
+  }
+
+  onInsertedMediaEnded(): void {
+    this.insertedMediaEnded.emit();
+  }
+
+  onInsertedMediaLoadedMetadata(event: Event): void {
+    const el = event.target as HTMLVideoElement;
+    if (!el) return;
+    this.applyPendingInsertedPlayback();
+    this.cdr.markForCheck();
+  }
+
+  onInsertedMediaFrameReady(): void {
+    if (this.insertedMediaReady) return;
+    this.insertedMediaReady = true;
+    this.cdr.markForCheck();
+  }
+
+  onInsertedMediaCanPlay(event: Event): void {
+    const el = event.target as HTMLVideoElement;
+    if (!el) return;
+    this.applyPendingInsertedPlayback();
+  }
+
+  get isEditorMode(): boolean {
+    return this.mode === 'editor';
+  }
+
+  get isSoloScreenActive(): boolean {
+    return this.soloRecording && this.activeSource() === 'screen';
+  }
+
+  /** Edit saved notes, flags, and drawings only for an editor opened on a session. */
+  get sessionAnnotationsEditable(): boolean {
+    return this.isEditorMode && !!this.syncSessionId;
+  }
+
+  get displayDuration(): number {
+    return this.timelineDuration != null && this.timelineDuration > 0
+      ? this.timelineDuration
+      : this.duration;
+  }
+
+  get displayCurrentTime(): number {
+    return this.timelineCurrentTime != null
+      ? this.timelineCurrentTime
+      : this.currentTime;
   }
 
   get videoTransform() {
@@ -807,6 +1249,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
 
   toggleZoomMode(event?: MouseEvent) {
     if (event) event.stopPropagation();
+    if (this.isSoloScreenActive) return;
     this.showZoomPresetMenu = !this.showZoomPresetMenu;
     if (!this.showZoomPresetMenu) {
       this.isZoomMode = false;
@@ -821,6 +1264,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
 
   selectZoomPreset(zoomScale: number, event?: MouseEvent) {
     if (event) event.stopPropagation();
+    if (this.isSoloScreenActive) return;
     this.activeZoomScale = zoomScale;
     this.activeZoomBoxSize = this.getZoomPresetSquareSize(zoomScale);
     this.showZoomPresetMenu = false;
@@ -832,6 +1276,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
 
   resetZoom(event?: MouseEvent) {
     if (event) event.stopPropagation();
+    if (this.isSoloScreenActive) return;
     this.zoomScale = 1;
     this.zoomOffsetX = 0;
     this.zoomOffsetY = 0;
@@ -843,6 +1288,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     this.activeZoomScale = null;
     this.activeZoomBoxSize = 0;
     this.broadcastSync({ type: 'zoom_reset' });
+    if (this.soloRecording && this.syncSessionId) this.soloReview.noteZoom(this.syncSessionId, null);
     this.cdr.markForCheck();
   }
   onPlay() {
@@ -851,16 +1297,23 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       this.cdr.markForCheck();
       return;
     }
-    this.loopLastTime = this.videoElRef.nativeElement.currentTime;
+    this.loopLastTime = this.videoSource?.getCurrentTime() ?? this.videoElRef?.nativeElement.currentTime ?? 0;
     this.startLoopMonitor();
     this.broadcastSync({
       type: 'playback',
       playing: true,
-      currentTime: this.videoElRef.nativeElement.currentTime,
+      currentTime: this.loopLastTime,
     });
+    this.currentTime = this.loopLastTime;
+    this.persistSoloTransport({ prompt: true });
+    this.playbackStateChange.emit(true);
     this.cdr.markForCheck();
   }
   onPause() {
+    if (this.suppressPlaybackEvents > 0) return;
+    // Pausing the source to switch onto an inserted clip is not a user pause.
+    if (this.mode === 'editor' && this.activeInsertedMedia) return;
+    if (this.mode === 'editor' && this.isEditorSourceAtEnd()) return;
     if (this.liveStreamMode) {
       // Keep the live feed playing — pause isn't meaningful for screen share.
       const video = this.videoElRef?.nativeElement;
@@ -871,16 +1324,22 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     }
     this.isPlaying = false;
     this.stopLoopMonitor();
+    this.currentTime = this.videoSource?.getCurrentTime() ?? this.videoElRef?.nativeElement.currentTime ?? 0;
     this.broadcastSync({
       type: 'playback',
       playing: false,
-      currentTime: this.videoElRef.nativeElement.currentTime,
+      currentTime: this.currentTime,
     });
+    this.persistSoloTransport({ prompt: true });
+    this.playbackStateChange.emit(false);
     this.cdr.markForCheck();
   }
   onTimeUpdate() {
     if (this.liveStreamMode) return;
-    this.currentTime = this.videoElRef.nativeElement.currentTime;
+    this.currentTime = this.videoSource?.getCurrentTime() ?? this.videoElRef?.nativeElement.currentTime ?? 0;
+    this.timeUpdate.emit(this.currentTime);
+    this.persistSoloTransport();
+    this.redrawStrokes();
     this.cdr.markForCheck();
   }
   onLoadedMetadata() {
@@ -889,41 +1348,101 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       this.cdr.markForCheck();
       return;
     }
-    const d = this.videoElRef.nativeElement.duration;
+    const d = this.videoSource?.getDuration() ?? this.videoElRef?.nativeElement.duration ?? 0;
     this.duration = Number.isFinite(d) ? d : 0;
-    if (this.syncSessionId && Number.isFinite(d) && d > 0) {
+    if (this.syncSessionId && this.mode !== 'editor' && Number.isFinite(d) && d > 0) {
       void this.sessions.saveDurationIfMissing(this.syncSessionId, this.duration);
     }
+    this.restoreSoloReviewState();
+    this.loadedMetadata.emit(this.duration);
     this.cdr.markForCheck();
   }
+
+  private restoreSoloReviewState(): void {
+    if (!this.soloRecording || !this.syncSessionId || this.soloReviewStateRestored) return;
+    const state = this.soloReview.snapshot();
+    if (!state) return;
+    this.soloReviewStateRestored = true;
+    this.setPlaybackRate(state.playbackRate);
+    this.restoreSavedView({
+      zoom: state.zoom,
+      loop: state.loop,
+      strokes: state.strokes,
+    });
+    const position = Number.isFinite(state.currentTime)
+      ? Math.min(Math.max(0, state.currentTime), this.duration || state.currentTime)
+      : 0;
+    this.seekTo(position);
+    if (state.playing) void Promise.resolve(this.play()).catch((err) => {
+      console.warn('[video-review] could not restore Solo Record playback state', err);
+    });
+  }
+  jumpToAnnotation(seconds: number): void {
+    if (this.isEditorMode) {
+      this.timelineSeek.emit(seconds);
+      return;
+    }
+    this.seekTo(seconds);
+  }
+
   seekTo(seconds: number) {
-    if (this.liveStreamMode) return;
-    this.videoElRef.nativeElement.currentTime = seconds;
+    if (this.liveStreamMode || this.isSoloScreenActive) return;
+    if (this.mode === 'editor' && this.activeInsertedMedia?.type === 'video') {
+      const insertedVideo = this.insertedMediaVideoElRef?.nativeElement;
+      if (insertedVideo) {
+        insertedVideo.currentTime = this.activeInsertedMediaTime;
+      }
+      return;
+    }
+    if (this.videoSource) this.videoSource.seek(seconds);
+    else if (this.videoElRef) this.videoElRef.nativeElement.currentTime = seconds;
     this.currentTime = seconds;
     this.broadcastSync({ type: 'seek', currentTime: seconds });
+    this.persistSoloTransport({ seek: true, prompt: true });
+    this.redrawStrokes();
+    this.cdr.markForCheck();
   }
   onSeekBarInput(event: Event) {
     if (this.liveStreamMode) return;
-    this.seekTo(+(event.target as HTMLInputElement).value);
+    const targetSeconds = +(event.target as HTMLInputElement).value;
+    if (this.mode === 'editor' && this.timelineDuration != null) {
+      this.timelineSeek.emit(targetSeconds);
+    } else {
+      this.seekTo(targetSeconds);
+    }
   }
   setPlaybackRate(rate: number) {
+    if (this.isSoloScreenActive) return;
     const next = Number(rate);
     if (!Number.isFinite(next) || next <= 0) return;
     this.playbackRate = next;
     const video = this.videoElRef?.nativeElement;
-    if (video) {
-      video.playbackRate = next;
-    }
+    this.videoSource?.setPlaybackRate(next);
+    if (!this.videoSource && video) video.playbackRate = next;
+    const inserted = this.insertedMediaVideoElRef?.nativeElement;
+    if (inserted) inserted.playbackRate = next;
     if (!this.liveStreamMode) {
       this.broadcastSync({ type: 'speed', rate: next });
+      this.persistSoloTransport({ prompt: true });
     }
     this.cdr.markForCheck();
   }
 
   toggleSpeedMenu(event?: MouseEvent): void {
     if (event) event.stopPropagation();
+    if (this.isSoloScreenActive) return;
     this.isSpeedMenuOpen = !this.isSpeedMenuOpen;
     if (this.isSpeedMenuOpen) {
+      if (event) {
+        const btn = event.currentTarget as HTMLElement;
+        const rect = btn.getBoundingClientRect();
+        const panelWidth = 296;
+        this.speedPanelLeft = Math.max(8, Math.min(
+          window.innerWidth - panelWidth - 8,
+          rect.left + rect.width / 2 - panelWidth / 2
+        ));
+        this.speedPanelBottom = window.innerHeight - rect.top + 10;
+      }
       this.isFlagMenuOpen = false;
       this.isToolbarOpen = false;
       this.isDrawMode = false;
@@ -932,6 +1451,13 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       this.isLoopMenuOpen = false;
       this.showVolumeSlider = false;
     }
+    this.cdr.markForCheck();
+  }
+
+  setSpeedFromSlider(event: Event): void {
+    const idx = +(event.target as HTMLInputElement).value;
+    const rate = this.speedOptions[idx];
+    if (rate != null) this.setPlaybackRate(rate);
     this.cdr.markForCheck();
   }
 
@@ -947,8 +1473,20 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     if (!video) return;
     this.volume = Math.max(0, Math.min(1, value));
     video.volume = this.volume;
+    
+    // Also update inserted media volume if present
+    const insertedVideo = this.insertedMediaVideoElRef?.nativeElement;
+    if (insertedVideo) {
+      insertedVideo.volume = this.volume;
+    }
+
     this.isMuted = this.volume === 0 || video.muted;
     video.muted = this.volume === 0;
+    
+    if (insertedVideo) {
+      insertedVideo.muted = this.volume === 0;
+    }
+
     this.showVolumeSlider = false;
     this.cdr.markForCheck();
   }
@@ -957,14 +1495,26 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     if (event) event.stopPropagation();
     const video = this.videoElRef?.nativeElement;
     if (!video) return;
+    
+    const insertedVideo = this.insertedMediaVideoElRef?.nativeElement;
+
     if (video.muted || this.isMuted || this.volume === 0) {
       this.volume = Math.max(this.volume, 1);
       video.volume = this.volume;
       video.muted = false;
       this.isMuted = false;
+      
+      if (insertedVideo) {
+        insertedVideo.volume = this.volume;
+        insertedVideo.muted = false;
+      }
     } else {
       video.muted = true;
       this.isMuted = true;
+      
+      if (insertedVideo) {
+        insertedVideo.muted = true;
+      }
     }
     this.showVolumeSlider = false;
     this.cdr.markForCheck();
@@ -994,16 +1544,18 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       return;
     }
 
+    const source = this.videoSource;
     const video = this.videoElRef?.nativeElement;
-    if (video) {
-      if (!video.paused) {
-        video.pause();
+    if (source || video) {
+      if (this.isPlaying) {
+        source?.pause();
+        video?.pause();
       } else {
         // Already paused — still push the freeze so a desynced player catches up.
         this.broadcastSync({
           type: 'playback',
           playing: false,
-          currentTime: video.currentTime,
+          currentTime: source?.getCurrentTime() ?? video?.currentTime ?? 0,
         });
       }
     }
@@ -1017,13 +1569,20 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     this.cdr.markForCheck();
   }
   stepFrame(direction: 1 | -1) {
-    if (this.liveStreamMode) return;
-    const video = this.videoElRef.nativeElement;
-    video.pause();
+    if (this.liveStreamMode || this.isSoloScreenActive) return;
+    const source = this.videoSource;
+    const video = this.videoElRef?.nativeElement;
+    if (!source && !video) return;
+    source?.pause();
+    video?.pause();
     const FRAME_DURATION = 1 / 30;
-    video.currentTime = Math.min(Math.max(video.currentTime + direction * FRAME_DURATION, 0), this.duration);
-    this.currentTime = video.currentTime;
+    const current = source?.getCurrentTime() ?? video?.currentTime ?? 0;
+    const next = Math.min(Math.max(current + direction * FRAME_DURATION, 0), this.duration);
+    source?.seek(next);
+    if (video) video.currentTime = next;
+    this.currentTime = next;
     this.broadcastSync({ type: 'seek', currentTime: this.currentTime });
+    this.persistSoloTransport({ seek: true, prompt: true });
     this.broadcastSync({
       type: 'playback',
       playing: false,
@@ -1046,6 +1605,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
 
   toggleLoopMenu(event?: MouseEvent) {
     if (event) event.stopPropagation();
+    if (this.isSoloScreenActive) return;
     this.isLoopMenuOpen = !this.isLoopMenuOpen;
     if (this.isLoopMenuOpen) {
       this.isFlagMenuOpen = false;
@@ -1060,6 +1620,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
 
   setLoopStart(event?: MouseEvent) {
     if (event) event.stopPropagation();
+    if (this.isSoloScreenActive) return;
     this.loopStart = this.currentTime;
     this.normalizeLoop();
     this.cdr.markForCheck();
@@ -1067,6 +1628,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
 
   setLoopEnd(event?: MouseEvent) {
     if (event) event.stopPropagation();
+    if (this.isSoloScreenActive) return;
     this.loopEnd = this.currentTime;
     this.normalizeLoop();
     this.cdr.markForCheck();
@@ -1081,15 +1643,19 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     }
     if (this.loopStart != null && this.loopEnd != null) {
       this.broadcastSync({ type: 'loop_set', start: this.loopStart, end: this.loopEnd });
+      if (this.soloRecording && this.syncSessionId) {
+        this.soloReview.noteLoop(this.syncSessionId, { start: this.loopStart, end: this.loopEnd });
+      }
     }
   }
 
   toggleLoop(event?: MouseEvent) {
     if (event) event.stopPropagation();
+    if (this.isSoloScreenActive) return;
     if (!this.hasLoop) return;
     this.isLooping = !this.isLooping;
     if (this.isLooping) {
-      this.loopLastTime = this.videoElRef.nativeElement.currentTime;
+      this.loopLastTime = this.videoSource?.getCurrentTime() ?? this.videoElRef?.nativeElement.currentTime ?? 0;
       this.startLoopMonitor();
     }
     this.cdr.markForCheck();
@@ -1097,36 +1663,42 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
 
   clearLoop(event?: MouseEvent) {
     if (event) event.stopPropagation();
+    if (this.isSoloScreenActive) return;
     this.loopStart = null;
     this.loopEnd = null;
     this.isLooping = false;
     this.broadcastSync({ type: 'loop_clear' });
+    if (this.soloRecording && this.syncSessionId) this.soloReview.noteLoop(this.syncSessionId, null);
     this.cdr.markForCheck();
   }
 
   private startLoopMonitor() {
     if (this.loopRafId != null) return;
     const tick = () => {
+      const source = this.videoSource;
       const video = this.videoElRef?.nativeElement;
-      if (!video) {
+      if (!source && !video) {
         this.loopRafId = null;
         return;
       }
-      const t = video.currentTime;
+      const t = source?.getCurrentTime() ?? video?.currentTime ?? 0;
       // Only loop when playback *naturally* crosses B (small forward delta).
       // A large jump means the user manually seeked, which we must not fight.
       if (
         this.isLooping &&
         this.loopStart != null &&
         this.loopEnd != null &&
-        !video.paused &&
+        this.isPlaying &&
         this.loopLastTime < this.loopEnd &&
         t >= this.loopEnd &&
         t - this.loopLastTime < 1
       ) {
-        video.currentTime = this.loopStart;
+        source?.seek(this.loopStart);
+        if (video) video.currentTime = this.loopStart;
         this.loopLastTime = this.loopStart;
+        this.currentTime = this.loopStart;
         this.broadcastSync({ type: 'seek', currentTime: this.loopStart });
+        this.persistSoloTransport({ seek: true, prompt: true });
       } else {
         this.loopLastTime = t;
       }
@@ -1146,35 +1718,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   toggleDrawMenu(event?: MouseEvent) {
     if (event) event.stopPropagation();
     this.isToolbarOpen = !this.isToolbarOpen;
-    this.isDrawMode = this.isToolbarOpen;
-    if (this.isToolbarOpen) {
-      // Ensure nothing sits above the canvas while drawing.
-      this.isFlagMenuOpen = false;
-      this.isLoopMenuOpen = false;
-      this.showZoomPresetMenu = false;
-      this.isZoomMode = false;
-      this.zoomSelectionActive = false;
-      this.zoomSelectionCenter = null;
-      this.isSpeedMenuOpen = false;
-      this.videoElRef.nativeElement.pause();
-      // Re-sync canvas size so strokes map correctly after layout/zoom changes.
-      this.syncCanvasSize();
-    }
-    this.cdr.markForCheck();
-  }
-
-  selectTool(tool: DrawTool, event?: MouseEvent) {
-    if (event) event.stopPropagation();
-    this.currentTool = tool;
-    this.isDrawMode = true;
-    this.cdr.markForCheck();
-  }
-
-  selectDrawColor(color: string, event?: MouseEvent) {
-    if (event) event.stopPropagation();
-    this.currentColor = color;
-    this.isDrawMode = true;
-    this.cdr.markForCheck();
+    this.onDrawOpenChange(this.isToolbarOpen);
   }
 
   // ---- Drawing (pen = freehand path, shapes = two-point bounding box) ----
@@ -1191,7 +1735,18 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     this.isDrawing = true;
     const point = this.toNormalizedPoint(event);
     this.strokeStart = point;
-    this.currentStroke = { tool: this.currentTool, points: [point], color: this.currentColor };
+    const explanationId = this.sessionAnnotationsEditable ? this.explanationForNewStroke() : null;
+    const marker = explanationId
+      ? this.explanationMarkers.find((row) => row.id === explanationId)
+      : null;
+    this.currentStroke = {
+      tool: this.currentTool,
+      points: [point],
+      color: this.currentColor,
+      explanationId: explanationId ?? undefined,
+      timestamp: marker ? Number(marker.video_timestamp) || 0 : undefined,
+      videoTime: this.currentTime,
+    };
   }
 
   onZoomPointerDown(event: PointerEvent) {
@@ -1267,6 +1822,13 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       originX: this.zoomOffsetX,
       originY: this.zoomOffsetY,
     });
+    if (this.soloRecording && this.syncSessionId) {
+      this.soloReview.noteZoom(this.syncSessionId, {
+        scale: this.zoomScale,
+        originX: this.zoomOffsetX,
+        originY: this.zoomOffsetY,
+      });
+    }
   }
 
   onPointerMove(event: PointerEvent) {
@@ -1292,8 +1854,13 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       }
     }
     if (this.currentStroke && this.currentStroke.points.length >= 2) {
+      if (!(this.sessionAnnotationsEditable && this.currentStroke.explanationId)) {
+        this.currentStroke.timestamp = this.effectiveTimestamp;
+      }
       this.strokes.push(this.currentStroke);
       this.redoStack = [];
+      this.persistSoloStrokes();
+      this.scheduleDrawingPersist();
       const drawEvent = {
         type: 'draw' as const,
         tool: this.currentStroke.tool,
@@ -1301,7 +1868,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
         points: this.currentStroke.points.map((p) => ({ x: p.x, y: p.y })),
       };
       this.broadcastSync(drawEvent);
-      this.bufferExplanationDraw(drawEvent);
+      this.drawToolbar?.bufferDraw(drawEvent);
     }
     this.currentStroke = null;
     this.strokeStart = null;
@@ -1316,7 +1883,9 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       this.redoStack.push(last);
       this.redrawStrokes();
       this.broadcastSync({ type: 'draw_undo' });
-      this.bufferExplanationDraw({ type: 'draw_undo' });
+      this.drawToolbar?.bufferDraw({ type: 'draw_undo' });
+      this.persistSoloStrokes();
+      this.scheduleDrawingPersist();
       this.cdr.markForCheck();
     }
   }
@@ -1327,187 +1896,200 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       this.strokes.push(restored);
       this.redrawStrokes();
       this.broadcastSync({ type: 'draw_redo' });
-      this.bufferExplanationDraw({ type: 'draw_redo' });
+      this.drawToolbar?.bufferDraw({ type: 'draw_redo' });
+      this.persistSoloStrokes();
+      this.scheduleDrawingPersist();
       this.cdr.markForCheck();
     }
   }
   clearDrawing(event?: MouseEvent) {
     if (event) event.stopPropagation();
+    if (this.sessionAnnotationsEditable) {
+      const target = this.explanationForNewStroke();
+      this.strokes = target
+        ? this.strokes.filter((stroke) => stroke.explanationId !== target)
+        : this.strokes.filter((stroke) => !!stroke.explanationId);
+      this.redoStack = [];
+      this.redrawStrokes();
+      this.scheduleDrawingPersist();
+      this.cdr.markForCheck();
+      return;
+    }
     this.strokes = [];
     this.redoStack = [];
     this.redrawStrokes();
     this.broadcastSync({ type: 'draw_clear' });
-    this.bufferExplanationDraw({ type: 'draw_clear' });
+    this.drawToolbar?.bufferDraw({ type: 'draw_clear' });
+    this.persistSoloStrokes();
     this.cdr.markForCheck();
   }
 
-  private bufferExplanationDraw(
-    event:
-      | { type: 'draw'; tool: DrawTool; color: string; points: DrawPoint[] }
-      | { type: 'draw_undo' }
-      | { type: 'draw_redo' }
-      | { type: 'draw_clear' }
-  ): void {
-    if (!this.isExplanationRecording) return;
-    const relativeTimeMs = performance.now() - this.explanationRecordStartMs;
-    const buffered: ExplanationDrawEventPayload = { ...event, relativeTimeMs };
-    this.explanationDrawBuffer.push(buffered);
-    console.log('[explanation] buffered draw event', buffered);
+  clearDrawings(): void {
+    this.clearDrawing();
   }
 
-  private pickAudioMimeType(): string | undefined {
-    const candidates = [
-      'audio/webm;codecs=opus',
-      'audio/webm',
-      'audio/mp4',
-    ];
-    for (const type of candidates) {
-      if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(type)) {
-        return type;
-      }
+  setStrokes(strokes: Stroke[]): void {
+    this.strokes = strokes.map((stroke) => ({
+      ...stroke,
+      points: stroke.points.map((point) => ({ x: point.x, y: point.y })),
+    }));
+    for (const stroke of this.strokes) {
+      if (stroke.explanationId) this.boundExplanationIds.add(stroke.explanationId);
     }
-    return undefined;
+    this.redoStack = [];
+    this.redrawStrokes();
+    this.cdr.markForCheck();
   }
 
-  private releaseExplanationMic(): void {
-    if (this.explanationMicStream) {
-      for (const track of this.explanationMicStream.getTracks()) {
-        track.stop();
-      }
+  selectExplanation(id: string | null): void {
+    this.editingExplanationId = id;
+    if (!id) {
+      this.cdr.markForCheck();
+      return;
     }
-    this.explanationMicStream = null;
+    const marker = this.explanationMarkers.find((row) => row.id === id);
+    const timestamp = marker ? Number(marker.video_timestamp) || 0 : 0;
+    let adopted = false;
+    this.strokes = this.strokes.map((stroke) => {
+      if (stroke.explanationId) return stroke;
+      adopted = true;
+      return { ...stroke, explanationId: id, timestamp };
+    });
+    if (adopted) this.scheduleDrawingPersist();
+    this.cdr.markForCheck();
   }
 
-  /** Stop recorder + mic, keep draw buffer / video timestamp / audio blob for Save. */
-  private async finalizeExplanationCapture(): Promise<void> {
-    const durationSeconds = Math.max(
-      0,
-      (performance.now() - this.explanationRecordStartMs) / 1000
+  /** Drops a note or flag from the player after the editor already deleted the row. */
+  dropAnnotation(id: string): void {
+    this.notes = this.notes.filter((note) => note.id !== id);
+    this.flags = this.flags.filter((flag) => flag.id !== id);
+    if (this.editingAnnotationId === id) this.editingAnnotationId = null;
+    this.syncAnnotations();
+    this.cdr.markForCheck();
+  }
+
+  /** Drops one saved drawing from the canvas after its explanation row was deleted. */
+  dropExplanation(id: string): void {
+    this.strokes = this.strokes.filter((stroke) => stroke.explanationId !== id);
+    this.savedPlaybackStrokes = this.savedPlaybackStrokes.filter((stroke) => stroke.explanationId !== id);
+    this.redoStack = this.redoStack.filter((stroke) => stroke.explanationId !== id);
+    this.boundExplanationIds.delete(id);
+    this.explanationMarkers = this.explanationMarkers.filter((row) => row.id !== id);
+    if (this.editingExplanationId === id) this.editingExplanationId = null;
+    this.redrawStrokes();
+    this.cdr.markForCheck();
+  }
+
+  setAnnotationTimestamp(id: string, seconds: number): void {
+    this.notes = this.notes.map((note) => note.id === id ? { ...note, timestamp: seconds } : note);
+    this.flags = this.flags.map((flag) => flag.id === id ? { ...flag, timestamp: seconds } : flag);
+    this.syncAnnotations();
+    this.cdr.markForCheck();
+  }
+
+  setExplanationTimestamp(id: string, seconds: number): void {
+    const marker = this.explanationMarkers.find((row) => row.id === id);
+    if (marker) marker.video_timestamp = seconds;
+    this.strokes = this.strokes.map((stroke) =>
+      stroke.explanationId === id ? { ...stroke, timestamp: seconds } : stroke
     );
-    this.explanationDurationSeconds = Number(durationSeconds.toFixed(3));
-
-    const recorder = this.explanationMediaRecorder;
-    this.isExplanationRecording = false;
-    this.explanationMediaRecorder = null;
-
-    const blob = await new Promise<Blob | null>((resolve) => {
-      if (!recorder || recorder.state === 'inactive') {
-        const type = 'audio/webm';
-        const fallback =
-          this.explanationAudioChunks.length > 0
-            ? new Blob(this.explanationAudioChunks, { type })
-            : null;
-        resolve(fallback);
-        return;
-      }
-      recorder.onstop = () => {
-        const type = recorder.mimeType || 'audio/webm';
-        const next =
-          this.explanationAudioChunks.length > 0
-            ? new Blob(this.explanationAudioChunks, { type })
-            : null;
-        resolve(next);
-      };
-      try {
-        recorder.stop();
-      } catch {
-        resolve(null);
-      }
-    });
-
-    this.releaseExplanationMic();
-    this.explanationAudioChunks = [];
-    this.explanationRecordStartMs = 0;
-    this.explanationPendingAudio = blob;
-    this.explanationPendingSave = true;
+    this.cdr.markForCheck();
   }
 
-  private async uploadExplanationAudio(
-    sessionId: string,
-    blob: Blob
-  ): Promise<string> {
-    const extension = blob.type.includes('mp4')
-      ? 'mp4'
-      : blob.type.includes('ogg')
-        ? 'ogg'
-        : 'webm';
-    const formData = new FormData();
-    formData.append('file', blob, `explanation.${extension}`);
+  beginAnnotationEdit(item: AnnotationItem, event?: Event): void {
+    event?.stopPropagation();
+    if (!this.sessionAnnotationsEditable || item.kind !== 'note') return;
+    this.editingAnnotationId = item.id;
+    this.cdr.detectChanges();
+    queueMicrotask(() => document.querySelector<HTMLInputElement>('.ann-edit-input')?.focus());
+  }
 
-    const endpoint = `${API_BASE_URL}/sessions/${sessionId}/explanations/audio`;
-    console.log('[explanation] uploading audio', {
-      endpoint,
-      bytes: blob.size,
-      type: blob.type,
-      filename: `explanation.${extension}`,
-    });
-
-    let resp: Response;
+  async commitNoteEdit(item: AnnotationItem, event: Event): Promise<void> {
+    if (this.noteEditCommit) return;
+    const value = ((event.target as HTMLInputElement).value ?? '').trim();
+    const note = this.notes.find((row) => row.id === item.id);
+    this.editingAnnotationId = null;
+    if (!this.syncSessionId || item.kind !== 'note' || !note || !value || value === note.text) {
+      this.cdr.markForCheck();
+      return;
+    }
+    this.noteEditCommit = true;
+    note.text = value;
+    this.syncAnnotations();
     try {
-      resp = await fetch(endpoint, { method: 'POST', body: formData });
-    } catch (networkErr) {
-      console.error('[explanation] audio upload network error:', networkErr);
-      throw new Error(
-        `Audio upload network error: ${this.formatExplanationError(networkErr)}`
-      );
+      await this.sessionNotes.updateNote({
+        id: note.id,
+        sessionId: this.syncSessionId,
+        text: value,
+      });
+      this.emitSessionNotes();
+    } catch (err) {
+      console.error('[session_notes] update failed', err);
+    } finally {
+      this.noteEditCommit = false;
+      this.cdr.markForCheck();
     }
+  }
 
-    const rawText = await resp.text();
-    let body: { url?: string; filename?: string; error?: string } = {};
+  async updateAnnotationCategory(item: AnnotationItem, event: Event): Promise<void> {
+    if (!this.syncSessionId) return;
+    const category = (event.target as HTMLSelectElement).value as FlagCategory;
+    if (category !== 'mistake' && category !== 'good_play' && category !== 'question') return;
+    if (item.kind === 'note') {
+      const note = this.notes.find((row) => row.id === item.id);
+      if (!note || note.category === category) return;
+      note.category = category;
+    } else {
+      const flag = this.flags.find((row) => row.id === item.id);
+      if (!flag || flag.category === category) return;
+      flag.category = category;
+    }
+    this.syncAnnotations();
     try {
-      body = rawText ? (JSON.parse(rawText) as typeof body) : {};
-    } catch {
-      body = { error: rawText.slice(0, 200) || undefined };
-    }
-
-    if (!resp.ok) {
-      console.error('[explanation] audio upload HTTP error:', {
-        status: resp.status,
-        statusText: resp.statusText,
-        body,
-        rawText,
+      await this.sessionNotes.updateNote({
+        id: item.id,
+        sessionId: this.syncSessionId,
+        category,
       });
-      throw new Error(
-        body.error ||
-          `Audio upload failed (${resp.status} ${resp.statusText || ''})`.trim()
-      );
+      this.emitSessionNotes();
+    } catch (err) {
+      console.error('[session_notes] update failed', err);
     }
-    if (body.url) return body.url;
-    if (body.filename) {
-      return `${API_BASE_URL}/sessions/${sessionId}/explanations/audio/${body.filename}`;
-    }
-    throw new Error('Audio upload succeeded but no URL was returned');
+    this.cdr.markForCheck();
   }
 
-  /** Full reset to Record-available state (Discard / after successful Save / destroy). */
-  private async resetExplanationState(): Promise<void> {
-    const recorder = this.explanationMediaRecorder;
-    this.isExplanationRecording = false;
-    this.explanationPendingSave = false;
-    this.explanationAwaitingTitle = false;
-    this.explanationTitleDraft = '';
-    this.explanationSaving = false;
-    this.explanationMediaRecorder = null;
-    this.explanationPendingAudio = null;
-    this.explanationDrawBuffer = [];
-    this.explanationAudioChunks = [];
-    this.explanationRecordStartMs = 0;
-    this.explanationDurationSeconds = 0;
-    this.explanationVideoTimestamp = 0;
-    this.explanationRecordError = null;
-
-    if (recorder && recorder.state !== 'inactive') {
-      await new Promise<void>((resolve) => {
-        recorder.onstop = () => resolve();
-        try {
-          recorder.stop();
-        } catch {
-          resolve();
-        }
-      });
+  /** Applies saved solo-review view state without writing it back. */
+  restoreSavedView(view: {
+    zoom: { scale: number; originX: number; originY: number } | null;
+    loop: { start: number; end: number } | null;
+    strokes: Stroke[];
+  }): void {
+    if (view.zoom && Number.isFinite(view.zoom.scale) && view.zoom.scale > 0 && view.zoom.scale !== 1) {
+      this.zoomScale = view.zoom.scale;
+      this.zoomOffsetX = view.zoom.originX;
+      this.zoomOffsetY = view.zoom.originY;
+      this.isZoomed = true;
     }
-    this.releaseExplanationMic();
+    if (view.loop && Number.isFinite(view.loop.start) && Number.isFinite(view.loop.end)) {
+      this.loopStart = view.loop.start;
+      this.loopEnd = view.loop.end;
+      this.isLooping = true;
+    } else {
+      this.loopStart = null;
+      this.loopEnd = null;
+      this.isLooping = false;
+    }
+    this.setStrokes(view.strokes);
+    requestAnimationFrame(() => this.redrawStrokes());
+    this.cdr.markForCheck();
   }
+
+  onUndoClick(): void {
+    if (this.canUndo) {
+      this.undoEdit.emit();
+    }
+  }
+
 
   private toNormalizedPoint(event: PointerEvent): DrawPoint {
     const canvas = this.canvasElRef.nativeElement;
@@ -1519,9 +2101,16 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   }
 
   private redrawStrokes() {
-    const canvas = this.canvasElRef.nativeElement;
+    const canvas = this.canvasElRef?.nativeElement;
+    if (!canvas || !this.ctx) return;
     this.ctx.clearRect(0, 0, canvas.width, canvas.height);
-    for (const stroke of this.strokes) this.drawStroke(stroke);
+    const strokes = this.isEditorMode
+      ? this.strokes
+      : [...this.savedPlaybackStrokes, ...this.strokes];
+    for (const stroke of strokes) {
+      if (!this.strokeVisibleAtPlayhead(stroke)) continue;
+      this.drawStroke(stroke);
+    }
   }
 
   private drawStroke(stroke: Stroke) {
@@ -1601,16 +2190,22 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       console.debug('addNote skipped: empty input');
       return;
     }
+    if (!this.ensurePlayerAttribution()) return;
+    const attributed = this.currentAttribution();
     const newNote: Note = {
       id: this.genId(),
-      timestamp: this.currentTime,
+      timestamp: this.effectiveTimestamp,
+      videoTime: this.currentTime,
       text: trimmed,
       category: this.selectedCategory,
+      playerId: attributed.playerId,
+      playerName: attributed.playerName,
     };
     this.notes = [...this.notes, newNote].sort((a, b) => a.timestamp - b.timestamp);
     this.syncAnnotations();
     this.newNoteText = '';
     this.lastAnnotationMessage = `Added note at ${this.formatTime(newNote.timestamp)}`;
+    this.clearPlayerAttribution();
     this.cdr.markForCheck();
     void this.finalizeNoteAdd(newNote);
   }
@@ -1634,17 +2229,42 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     return numbers.map((n) => `Session ${n}`).join(', ');
   }
 
+  /** Team Review: every note/flag must name a connected player. */
+  private ensurePlayerAttribution(): boolean {
+    if (!this.teamReview) return true;
+    if (this.selectedPlayerId) return true;
+    this.lastAnnotationMessage = 'Select a player before saving';
+    this.cdr.markForCheck();
+    return false;
+  }
+
+  private currentAttribution(): { playerId: string | null; playerName: string | null } {
+    if (!this.teamReview || !this.selectedPlayerId) {
+      return { playerId: null, playerName: null };
+    }
+    const player = this.attributionPlayers.find((p) => p.userId === this.selectedPlayerId);
+    return {
+      playerId: this.selectedPlayerId,
+      playerName: player?.displayName ?? null,
+    };
+  }
+
+  private clearPlayerAttribution(): void {
+    this.selectedPlayerId = null;
+  }
+
   private async finalizeNoteAdd(note: Note): Promise<void> {
     await this.persistSessionNote({
       id: note.id,
       category: note.category,
       text: note.text,
       videoTimestamp: note.timestamp,
+      playerId: note.playerId ?? null,
     });
 
     let priorSessions: { sessionNumber: number }[] | undefined;
     if (note.category === 'mistake') {
-      const match = await this.runRecurringCheck(note.text);
+      const match = await this.runRecurringCheck(note.text, note.playerId);
       if (match?.recurring && match.priorSessions.length) {
         const numbers = match.priorSessions
           .map((s) => s.sessionNumber)
@@ -1662,8 +2282,11 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       category: note.category,
       text: note.text,
       kind: 'note',
+      playerId: note.playerId ?? null,
+      playerName: note.playerName ?? null,
       priorSessions,
     });
+    this.emitSessionNotes();
     this.cdr.markForCheck();
   }
 
@@ -1685,10 +2308,13 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     }
   }
 
-  private async runRecurringCheck(text: string): Promise<RecurringMistakeMatch | null> {
+  private async runRecurringCheck(
+    text: string,
+    attributedPlayerId?: string | null
+  ): Promise<RecurringMistakeMatch | null> {
     await this.resolvePairIds();
     const coachId = this.resolvedCoachId;
-    const playerId = this.resolvedPlayerId;
+    const playerId = attributedPlayerId || this.resolvedPlayerId;
     const sessionId = this.syncSessionId;
     if (!coachId || !playerId || !sessionId || !text.trim()) return null;
     try {
@@ -1729,15 +2355,17 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   private pauseForRecurringAlert(): void {
     // Live screen-share feed auto-resumes on pause — banner still shows for the coach.
     if (this.liveStreamMode) return;
+    const source = this.videoSource;
     const video = this.videoElRef?.nativeElement;
-    if (!video) return;
-    if (!video.paused) {
-      video.pause();
+    if (!source && !video) return;
+    if (this.isPlaying) {
+      source?.pause();
+      video?.pause();
     } else {
       this.broadcastSync({
         type: 'playback',
         playing: false,
-        currentTime: video.currentTime,
+        currentTime: source?.getCurrentTime() ?? video?.currentTime ?? 0,
       });
     }
     this.isPlaying = false;
@@ -1747,6 +2375,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     this.syncAnnotations();
     this.broadcastSync({ type: 'note_deleted', id });
     void this.deletePersistedSessionNote(id);
+    this.emitSessionNotes();
     this.cdr.markForCheck();
   }
 
@@ -1772,16 +2401,22 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   addFlagWithCategory(category: FlagCategory, event?: Event) {
     event?.preventDefault();
     event?.stopPropagation();
+    if (!this.ensurePlayerAttribution()) return;
+    const attributed = this.currentAttribution();
     const newFlag: Flag = {
       id: this.genId(),
-      timestamp: this.currentTime,
+      timestamp: this.effectiveTimestamp,
+      videoTime: this.currentTime,
       category,
+      playerId: attributed.playerId,
+      playerName: attributed.playerName,
     };
     this.flags = [...this.flags, newFlag].sort((a, b) => a.timestamp - b.timestamp);
     this.selectedCategory = category;
     this.syncAnnotations();
     this.lastAnnotationMessage = `Added flag at ${this.formatTime(newFlag.timestamp)}`;
     this.isFullscreenNotesOpen = this.isFullscreen ? true : this.isFullscreenNotesOpen;
+    this.clearPlayerAttribution();
     this.broadcastSync({
       type: 'note_added',
       id: newFlag.id,
@@ -1789,13 +2424,17 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       category: newFlag.category,
       text: null,
       kind: 'flag',
+      playerId: newFlag.playerId ?? null,
+      playerName: newFlag.playerName ?? null,
     });
     void this.persistSessionNote({
       id: newFlag.id,
       category: newFlag.category,
       text: null,
       videoTimestamp: newFlag.timestamp,
+      playerId: newFlag.playerId ?? null,
     });
+    this.emitSessionNotes();
     this.cdr.markForCheck();
   }
 
@@ -1804,6 +2443,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     this.syncAnnotations();
     this.broadcastSync({ type: 'note_deleted', id });
     void this.deletePersistedSessionNote(id);
+    this.emitSessionNotes();
     this.cdr.markForCheck();
   }
   flagPosition(timestamp: number): number {
@@ -1819,6 +2459,8 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   private async loadExplanationMarkers(sessionId: string): Promise<void> {
     try {
       this.explanationMarkers = await this.explanations.listForSession(sessionId);
+      for (const row of this.explanationMarkers) this.boundExplanationIds.add(row.id);
+      this.explanationsLoaded = true;
       this.cdr.markForCheck();
     } catch (err) {
       console.error('[explanation] failed to load markers', err);
@@ -1837,20 +2479,27 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
           notes.push({
             id: row.id,
             timestamp: Number(row.video_timestamp) || 0,
+            videoTime: Number(row.video_timestamp) || 0,
             text,
             category: row.category,
+            playerId: row.player_id,
+            playerName: row.player_display_name,
           });
         } else {
           flags.push({
             id: row.id,
             timestamp: Number(row.video_timestamp) || 0,
+            videoTime: Number(row.video_timestamp) || 0,
             category: row.category,
+            playerId: row.player_id,
+            playerName: row.player_display_name,
           });
         }
       }
       this.notes = notes.sort((a, b) => a.timestamp - b.timestamp);
       this.flags = flags.sort((a, b) => a.timestamp - b.timestamp);
       this.syncAnnotations();
+      this.emitSessionNotes();
       this.cdr.markForCheck();
       await this.enrichNotesWithRecurringHistory();
     } catch (err) {
@@ -1930,6 +2579,85 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     return this.annotationItems;
   }
 
+  /** How long a flag, note, or drawing stays on screen after its video timestamp. */
+  private readonly annotationHoldSec = 3;
+
+  /** One progress-bar marker per moment a stroke was drawn. */
+  get drawingMarkers(): { id: string; time: number }[] {
+    const buckets = new Map<number, { id: string; time: number }>();
+    for (const stroke of [...this.savedPlaybackStrokes, ...this.strokes]) {
+      const time = this.strokePlaybackTime(stroke);
+      if (time == null) continue;
+      const key = Math.round(time * 4) / 4;
+      if (!buckets.has(key)) buckets.set(key, { id: `draw-${key}`, time });
+    }
+    return [...buckets.values()];
+  }
+
+  /** Notes and flags whose video moment is under the playhead. */
+  get activePlaybackAnnotations(): AnnotationItem[] {
+    if (this.isEditorMode) return [];
+    return this.annotationItems.filter((item) => this.isPlaybackMoment(item.videoTime));
+  }
+
+  markerPlaybackTime(marker: AnnotationItem): number {
+    return marker.videoTime;
+  }
+
+  categoryLabel(category: FlagCategory): string {
+    return this.categoryOptions.find((option) => option.id === category)?.label ?? category;
+  }
+
+  annotationMarkerLabel(marker: AnnotationItem): string {
+    const when = this.formatTime(marker.videoTime);
+    if (marker.kind === 'note') return `Note · ${marker.text} · ${when}`;
+    return `Flag · ${this.categoryLabel(marker.category)} · ${when}`;
+  }
+
+  seekToMarkerTime(seconds: number, event?: Event): void {
+    event?.preventDefault();
+    event?.stopPropagation();
+    this.seekTo(seconds);
+    this.redrawStrokes();
+    this.cdr.markForCheck();
+  }
+
+  showAnnotationMarkerTooltip(event: Event, text: string): void {
+    const marker = event.currentTarget as HTMLElement | null;
+    if (!marker) return;
+    const rect = marker.getBoundingClientRect();
+    this.annotationMarkerTooltip = {
+      text,
+      left: rect.left + rect.width / 2,
+      top: rect.top - 8,
+    };
+    this.cdr.markForCheck();
+  }
+
+  hideAnnotationMarkerTooltip(): void {
+    if (!this.annotationMarkerTooltip) return;
+    this.annotationMarkerTooltip = null;
+    this.cdr.markForCheck();
+  }
+
+  private isPlaybackMoment(time: number): boolean {
+    if (!Number.isFinite(time)) return false;
+    const playhead = this.currentTime;
+    return playhead + 0.08 >= time && playhead < time + this.annotationHoldSec;
+  }
+
+  private strokePlaybackTime(stroke: Stroke): number | null {
+    const time = stroke.videoTime ?? stroke.timestamp;
+    return time != null && Number.isFinite(time) ? time : null;
+  }
+
+  private strokeVisibleAtPlayhead(stroke: Stroke): boolean {
+    if (this.isEditorMode) return true;
+    const time = this.strokePlaybackTime(stroke);
+    if (time == null) return true;
+    return this.isPlaybackMoment(time);
+  }
+
   categoryColor(category: FlagCategory): string {
     return this.categoryColors[category] ?? this.categoryColors.mistake;
   }
@@ -1938,6 +2666,123 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     const m = Math.floor(seconds / 60);
     const s = Math.floor(seconds % 60);
     return `${m}:${s.toString().padStart(2, '0')}`;
+  }
+
+  toggleSoloNarrationMute(event?: Event): void {
+    event?.preventDefault();
+    event?.stopPropagation();
+    this.soloNarration.toggleMute();
+  }
+
+  async toggleSoloScreenSharing(event?: Event): Promise<void> {
+    event?.preventDefault();
+    event?.stopPropagation();
+    if (!this.soloRecording || this.soloScreenShareStarting()) return;
+
+    if (this.soloScreenStream()) {
+      this.stopSoloScreenSharing();
+      return;
+    }
+
+    this.soloScreenShareError.set(null);
+    const mediaDevices = navigator.mediaDevices;
+    if (!mediaDevices?.getDisplayMedia || window.isSecureContext === false) {
+      this.soloScreenShareError.set(
+        'Screen sharing requires HTTPS. Open this review through the ngrok HTTPS tunnel URL, not the LAN IP.'
+      );
+      return;
+    }
+
+    this.soloScreenShareStarting.set(true);
+    try {
+      const stream = await mediaDevices.getDisplayMedia({
+        video: { frameRate: 15 },
+        audio: true,
+      });
+      if (this.destroyed) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      for (const track of stream.getVideoTracks()) {
+        track.addEventListener('ended', () => this.stopSoloScreenSharing(stream), {
+          once: true,
+        });
+      }
+      this.soloScreenStream.set(stream);
+      this.setSoloActiveSource('screen');
+      const hasAudio = this.soloNarration.setScreenShareAudio(
+        stream,
+        this.activeSource() === 'screen'
+      );
+      this.soloScreenShareAudioNotice.set(
+        hasAudio
+          ? null
+          : "No audio was shared. In the browser's share picker, choose a tab or the entire screen and tick 'Share audio'."
+      );
+    } catch (error) {
+      const name =
+        typeof error === 'object' && error !== null && 'name' in error
+          ? error.name
+          : null;
+      if (name !== 'NotAllowedError' && !this.destroyed) {
+        const message =
+          typeof error === 'object' &&
+          error !== null &&
+          'message' in error &&
+          typeof error.message === 'string'
+            ? error.message
+            : String(error);
+        this.soloScreenShareError.set(message);
+      }
+    } finally {
+      this.soloScreenShareStarting.set(false);
+      if (!this.destroyed) this.cdr.markForCheck();
+    }
+  }
+
+  stopSoloScreenSharing(stream: MediaStream | null = this.soloScreenStream()): void {
+    if (stream && this.soloScreenStream() !== stream) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    if (stream) {
+      this.soloScreenStream.set(null);
+      this.soloNarration.setScreenShareAudio(null);
+      stream.getTracks().forEach((track) => track.stop());
+    }
+    this.activeSource.set('video');
+    this.soloScreenShareError.set(null);
+    this.soloScreenShareAudioNotice.set(null);
+    if (!this.destroyed) this.cdr.markForCheck();
+  }
+
+  setSoloActiveSource(source: 'video' | 'screen'): void {
+    if (!this.soloRecording || (source === 'screen' && !this.soloScreenStream())) return;
+    this.activeSource.set(source);
+    this.soloNarration.setScreenAudioEnabled(source === 'screen');
+    if (source === 'screen') {
+      this.videoElRef?.nativeElement.pause();
+      this.isSpeedMenuOpen = false;
+      this.isLoopMenuOpen = false;
+      this.showZoomPresetMenu = false;
+      this.isZoomMode = false;
+      this.zoomSelectionActive = false;
+      this.zoomSelectionCenter = null;
+    }
+    this.cdr.markForCheck();
+  }
+
+  async finalizeSoloNarration(sessionId: string): Promise<void> {
+    this.stopSoloScreenSharing();
+    await this.soloNarration.stopAndFinalize(sessionId);
+  }
+
+  formatNarrationRecordingTime(milliseconds: number): string {
+    const totalSeconds = Math.floor(Math.max(0, milliseconds) / 1000);
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
   }
 
   // ---- Fullscreen ----
@@ -1952,7 +2797,18 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     this.isFullscreen = !!document.fullscreenElement;
     // Auto-open the notes panel whenever entering fullscreen; close on exit
     this.isFullscreenNotesOpen = this.isFullscreen ? true : false;
+    this.syncCanvasSize();
+    this.updateControlsHeight();
     this.cdr.markForCheck();
+  };
+
+  private onWindowResize = () => {
+    this.syncCanvasSize();
+    this.updateControlsHeight();
+    if (this.isTextModalOpen) {
+      this.updateTextModalPosition();
+      this.cdr.markForCheck();
+    }
   };
 
   toggleFullscreenNotes(event?: MouseEvent) {
@@ -2002,23 +2858,175 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     const noteItems: AnnotationItem[] = this.notes.map((n) => ({
       id: n.id,
       timestamp: n.timestamp,
+      videoTime: n.videoTime,
       text: n.text || '',
       category: n.category,
       kind: 'note' as const,
+      playerId: n.playerId,
+      playerName: n.playerName,
       priorSessionNumbers: n.priorSessionNumbers,
     }));
     const flagItems: AnnotationItem[] = this.flags.map((f) => ({
       id: f.id,
       timestamp: f.timestamp,
+      videoTime: f.videoTime,
       text: '',
       category: f.category,
       kind: 'flag' as const,
+      playerId: f.playerId,
+      playerName: f.playerName,
     }));
     this.annotationItems = [...noteItems, ...flagItems].sort((a, b) => a.timestamp - b.timestamp);
   }
 
-  private broadcastSync(event: SessionSyncEvent): void {
+  private persistSoloTransport(options: { seek?: boolean; prompt?: boolean } = {}): void {
+    if (!this.soloRecording || !this.syncSessionId) return;
+    this.soloReview.noteTransport(
+      this.syncSessionId,
+      {
+        currentTime: this.currentTime,
+        playing: this.isPlaying,
+        playbackRate: this.playbackRate,
+      },
+      options
+    );
+  }
+
+  private explanationForNewStroke(): string | null {
+    if (this.editingExplanationId && this.boundExplanationIds.has(this.editingExplanationId)) {
+      return this.editingExplanationId;
+    }
+    if (this.boundExplanationIds.size === 1) return [...this.boundExplanationIds][0];
+    return null;
+  }
+
+  private scheduleDrawingPersist(): void {
+    if (!this.sessionAnnotationsEditable || !this.syncSessionId) return;
+    const sessionId = this.syncSessionId;
+    const strokes = this.strokes.map((stroke) => ({
+      ...stroke,
+      points: stroke.points.map((point) => ({ x: point.x, y: point.y })),
+    }));
+    const ids = new Set(this.boundExplanationIds);
+    this.drawingPersistChain = this.drawingPersistChain
+      .then(() => this.writeSessionDrawings(sessionId, strokes, ids))
+      .catch((err) => console.error('[session-editor] drawing save failed', err));
+  }
+
+  private async writeSessionDrawings(
+    sessionId: string,
+    strokes: Stroke[],
+    ids: Set<string>
+  ): Promise<void> {
+    let next = strokes;
+    let bound = new Set(ids);
+    const orphans = next.filter((stroke) => !stroke.explanationId);
+    if (orphans.length > 0 && bound.size === 0 && this.explanationsLoaded) {
+      const timestamp = this.timelineCurrentTime ?? this.currentTime ?? 0;
+      const row = await this.explanations.createExplanation({
+        sessionId,
+        videoTimestamp: timestamp,
+        durationSeconds: 0,
+        audioUrl: null,
+        drawEvents: [],
+        title: null,
+      });
+      next = next.map((stroke) =>
+        stroke.explanationId
+          ? stroke
+          : { ...stroke, explanationId: row.id, timestamp: row.video_timestamp }
+      );
+      this.strokes = this.strokes.map((stroke) =>
+        stroke.explanationId
+          ? stroke
+          : { ...stroke, explanationId: row.id, timestamp: row.video_timestamp }
+      );
+      bound.add(row.id);
+      this.boundExplanationIds.add(row.id);
+      this.editingExplanationId = row.id;
+      this.explanationMarkers = [...this.explanationMarkers, row];
+    }
+
+    const groups = new Map<string, Stroke[]>();
+    for (const id of bound) groups.set(id, []);
+    for (const stroke of next) {
+      if (!stroke.explanationId || !groups.has(stroke.explanationId)) continue;
+      groups.get(stroke.explanationId)!.push(stroke);
+    }
+    for (const [id, group] of groups) {
+      if (!this.boundExplanationIds.has(id)) continue;
+      const drawEvents = this.strokesToDrawEvents(group);
+      await this.explanations.updateExplanation({ id, sessionId, drawEvents });
+      const marker = this.explanationMarkers.find((row) => row.id === id);
+      if (marker) marker.draw_events = drawEvents;
+    }
+    this.explanationsChange.emit(
+      this.explanationMarkers.filter((row) => this.boundExplanationIds.has(row.id))
+    );
+    this.cdr.markForCheck();
+  }
+
+  private strokesToDrawEvents(strokes: Stroke[]): ExplanationDrawEventPayload[] {
+    return strokes.map((stroke) => ({
+      type: 'draw' as const,
+      tool: stroke.tool,
+      color: stroke.color,
+      points: stroke.points.map((point) => ({ x: point.x, y: point.y })),
+      relativeTimeMs: 0,
+    }));
+  }
+
+  private emitSessionNotes(): void {
     if (!this.syncSessionId) return;
+    const sessionId = this.syncSessionId;
+    const rows: SessionNoteRow[] = [
+      ...this.notes.map((note) => this.asSessionNoteRow(
+        sessionId, note.id, note.timestamp, note.category, note.text, note.playerId, note.playerName
+      )),
+      ...this.flags.map((flag) => this.asSessionNoteRow(
+        sessionId, flag.id, flag.timestamp, flag.category, null, flag.playerId, flag.playerName
+      )),
+    ];
+    this.sessionNotesChange.emit(rows);
+  }
+
+  private asSessionNoteRow(
+    sessionId: string,
+    id: string,
+    timestamp: number,
+    category: FlagCategory,
+    text: string | null,
+    playerId?: string | null,
+    playerName?: string | null
+  ): SessionNoteRow {
+    return {
+      id,
+      session_id: sessionId,
+      video_timestamp: timestamp,
+      category,
+      text,
+      player_id: playerId ?? null,
+      team_wide: false,
+      player_display_name: playerName ?? null,
+      created_at: '',
+    };
+  }
+
+  private persistSoloStrokes(): void {
+    if (!this.soloRecording || !this.syncSessionId) return;
+    this.soloReview.noteStrokes(
+      this.syncSessionId,
+      this.strokes.map((stroke) => ({
+        tool: stroke.tool,
+        color: stroke.color,
+        points: stroke.points.map((point) => ({ x: point.x, y: point.y })),
+        timestamp: stroke.timestamp ?? this.effectiveTimestamp,
+      }))
+    );
+  }
+
+  private broadcastSync(event: SessionSyncEvent): void {
+    if (!this.syncSessionId || this.isEditorMode) return;
     this.sessionSync.broadcast(event);
   }
 
@@ -2028,6 +3036,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     category: FlagCategory;
     text: string | null;
     videoTimestamp: number;
+    playerId?: string | null;
   }): Promise<void> {
     if (!this.syncSessionId) return;
     try {
@@ -2037,6 +3046,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
         videoTimestamp: args.videoTimestamp,
         category: args.category,
         text: args.text,
+        playerId: args.playerId ?? null,
       });
     } catch (err) {
       console.error('[session_notes] persist failed', err);
@@ -2046,7 +3056,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   private async deletePersistedSessionNote(id: string): Promise<void> {
     if (!this.syncSessionId) return;
     try {
-      await this.sessionNotes.deleteNote(id);
+      await this.sessionNotes.deleteNote(id, this.syncSessionId ?? undefined);
     } catch (err) {
       console.error('[session_notes] delete failed', err);
     }
@@ -2065,6 +3075,14 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       this.isShortcutsHelpOpen = false;
       this.cdr.markForCheck();
     }
+    if (
+      this.isTextModalOpen &&
+      !target?.closest('.text-annotation-popover') &&
+      !target?.closest('.text-tool-btn') &&
+      !target?.closest('.text-overlay-edit-btn')
+    ) {
+      this.cancelTextModal();
+    }
   }
 
   private isEditableTarget(target: EventTarget | null): boolean {
@@ -2079,6 +3097,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   }
 
   private isPlayerShortcutContext(target: EventTarget | null): boolean {
+    if (this.isTextModalOpen) return false;
     if (this.isEditableTarget(target) || this.isEditableTarget(document.activeElement)) return false;
     const active = document.activeElement as HTMLElement | null;
     if (!active || active === document.body || active === document.documentElement) return true;
@@ -2116,6 +3135,11 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   @HostListener('window:keydown', ['$event'])
   handleKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
+      if (this.isTextModalOpen) {
+        event.preventDefault();
+        this.cancelTextModal();
+        return;
+      }
       if (this.isShortcutsHelpOpen) {
         event.preventDefault();
         this.closeShortcutsHelp();
@@ -2228,5 +3252,631 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     if (!this.isEditableTarget(event.target) && !this.isEditableTarget(document.activeElement)) {
       this.togglePlay();
     }
+  }
+
+  // ==========================================
+  // Text Annotations Management
+  // ==========================================
+
+  openCreateTextOverlayModal(event?: Event): void {
+    event?.stopPropagation();
+    this.wasPlayingBeforeModal = this.isPlaying;
+    if (this.isPlaying) {
+      this.pause();
+    }
+    this.editingTextOverlayId = null;
+    const startSec = this.currentTime;
+    const defaultDuration = 5;
+    const endSec = this.duration > 0 ? Math.min(this.duration, startSec + defaultDuration) : startSec + defaultDuration;
+    this.textModalStartTimeStr = this.formatTimeInput(startSec);
+    this.textModalEndTimeStr = this.formatTimeInput(endSec > startSec ? endSec : startSec + defaultDuration);
+    this.textModalContent = '';
+    this.textModalColor = '#ffffff';
+
+    const btn = (event?.currentTarget as HTMLElement) || this.textToolBtnRef?.nativeElement;
+    this.updateTextModalPosition(btn);
+    this.isTextModalOpen = true;
+    this.cdr.markForCheck();
+  }
+
+  openEditTextOverlayModal(overlay: SessionTextOverlay, event?: Event): void {
+    event?.stopPropagation();
+    this.wasPlayingBeforeModal = this.isPlaying;
+    if (this.isPlaying) {
+      this.pause();
+    }
+    this.selectedTextOverlayId = overlay.id;
+    this.editingTextOverlayId = overlay.id;
+    const startSec = overlay.start_ms / 1000;
+    const endSec = overlay.end_ms / 1000;
+    this.textModalStartTimeStr = this.formatTimeInput(startSec);
+    this.textModalEndTimeStr = this.formatTimeInput(endSec);
+    this.textModalContent = overlay.text;
+    this.textModalColor = overlay.color || '#ffffff';
+
+    this.updateTextModalPosition();
+    this.isTextModalOpen = true;
+    this.cdr.markForCheck();
+  }
+
+  cancelTextModal(): void {
+    this.isTextModalOpen = false;
+    this.editingTextOverlayId = null;
+    if (this.wasPlayingBeforeModal) {
+      void this.play();
+    }
+    this.cdr.markForCheck();
+  }
+
+  saveTextModal(): void {
+    const content = this.textModalContent.trim();
+    if (!content || !this.isTimeRangeValid) {
+      return;
+    }
+    const startSec = this.parsedStartTime!;
+    const endSec = this.parsedEndTime!;
+    const startMs = Math.round(startSec * 1000);
+    const endMs = Math.round(endSec * 1000);
+
+    if (this.editingTextOverlayId) {
+      const idx = this.textOverlays.findIndex((o) => o.id === this.editingTextOverlayId);
+      if (idx !== -1) {
+        const updated: SessionTextOverlay = {
+          ...this.textOverlays[idx],
+          text: content,
+          color: this.textModalColor,
+          start_ms: startMs,
+          end_ms: endMs,
+        };
+        const nextList = [...this.textOverlays];
+        nextList[idx] = updated;
+        this.textOverlays = nextList;
+      }
+    } else {
+      const newOverlay: SessionTextOverlay = {
+        id: `text-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        text: content,
+        color: this.textModalColor,
+        start_ms: startMs,
+        end_ms: endMs,
+        x_pct: 50,
+        y_pct: 50,
+      };
+      this.textOverlays = [...this.textOverlays, newOverlay];
+      this.selectedTextOverlayId = newOverlay.id;
+    }
+
+    this.isTextModalOpen = false;
+    this.editingTextOverlayId = null;
+    this.textOverlaysChange.emit(this.textOverlays);
+    this.cdr.markForCheck();
+  }
+
+  parseTimeToSeconds(val: string): number | null {
+    if (!val || typeof val !== 'string') return null;
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      return parseFloat(trimmed);
+    }
+    const parts = trimmed.split(':');
+    if (parts.length === 2) {
+      const m = parseFloat(parts[0]);
+      const s = parseFloat(parts[1]);
+      if (isNaN(m) || isNaN(s) || m < 0 || s < 0) return null;
+      return m * 60 + s;
+    }
+    if (parts.length === 3) {
+      const h = parseFloat(parts[0]);
+      const m = parseFloat(parts[1]);
+      const s = parseFloat(parts[2]);
+      if (isNaN(h) || isNaN(m) || isNaN(s) || h < 0 || m < 0 || s < 0) return null;
+      return h * 3600 + m * 60 + s;
+    }
+    return null;
+  }
+
+  formatTimeInput(seconds: number): string {
+    if (isNaN(seconds) || seconds < 0) return '00:00';
+    const totalSec = Math.floor(seconds);
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    if (h > 0) {
+      return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    }
+    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  }
+
+  updateTextModalPosition(target?: HTMLElement | null): void {
+    const btn =
+      target ||
+      this.textToolBtnRef?.nativeElement ||
+      (document.querySelector('.text-tool-btn') as HTMLElement | null);
+    const panelWidth = 300;
+    const panelEstimatedHeight = 310;
+    const padding = 12;
+
+    if (btn) {
+      const rect = btn.getBoundingClientRect();
+      const idealLeft = rect.left + rect.width / 2 - panelWidth / 2;
+      this.textModalLeft = Math.max(
+        padding,
+        Math.min(window.innerWidth - panelWidth - padding, idealLeft)
+      );
+
+      let bottom = window.innerHeight - rect.top + 8;
+      if (window.innerHeight - bottom - panelEstimatedHeight < padding) {
+        bottom = Math.max(padding, window.innerHeight - panelEstimatedHeight - padding);
+      }
+      this.textModalBottom = Math.max(padding, bottom);
+    } else {
+      this.textModalLeft = Math.max(padding, window.innerWidth - panelWidth - 24);
+      this.textModalBottom = 70;
+    }
+  }
+
+  deleteTextOverlay(id: string, event?: Event): void {
+    event?.stopPropagation();
+    event?.preventDefault();
+    this.textOverlays = this.textOverlays.filter((o) => o.id !== id);
+    if (this.selectedTextOverlayId === id) {
+      this.selectedTextOverlayId = null;
+    }
+    if (this.editingTextOverlayId === id) {
+      this.editingTextOverlayId = null;
+      this.isTextModalOpen = false;
+    }
+    this.textOverlaysChange.emit(this.textOverlays);
+    this.cdr.markForCheck();
+  }
+
+  isTextOverlayVisible(overlay: SessionTextOverlay): boolean {
+    const currentSec = this.currentTime;
+    const startSec = overlay.start_ms / 1000;
+    const endSec = overlay.end_ms / 1000;
+    if (this.isTextModalOpen && this.editingTextOverlayId === overlay.id) {
+      return true;
+    }
+    return currentSec >= startSec && currentSec <= endSec;
+  }
+
+  getVideoVisibleRect(): { left: number; top: number; width: number; height: number } {
+    const wrapper = this.videoWrapperRef?.nativeElement;
+    if (!wrapper) {
+      return { left: 0, top: 0, width: 0, height: 0 };
+    }
+    const wrapperWidth = wrapper.clientWidth;
+    const wrapperHeight = wrapper.clientHeight;
+
+    const video = this.videoElRef?.nativeElement;
+    const videoWidth = video?.videoWidth;
+    const videoHeight = video?.videoHeight;
+
+    if (!videoWidth || !videoHeight || wrapperWidth === 0 || wrapperHeight === 0) {
+      return { left: 0, top: 0, width: wrapperWidth, height: wrapperHeight };
+    }
+
+    const videoAspect = videoWidth / videoHeight;
+    const wrapperAspect = wrapperWidth / wrapperHeight;
+
+    if (wrapperAspect > videoAspect) {
+      // Pillarbox (black bars on left/right)
+      const renderHeight = wrapperHeight;
+      const renderWidth = renderHeight * videoAspect;
+      const left = (wrapperWidth - renderWidth) / 2;
+      return { left, top: 0, width: renderWidth, height: renderHeight };
+    } else {
+      // Letterbox (black bars on top/bottom)
+      const renderWidth = wrapperWidth;
+      const renderHeight = renderWidth / videoAspect;
+      const top = (wrapperHeight - renderHeight) / 2;
+      return { left: 0, top, width: renderWidth, height: renderHeight };
+    }
+  }
+
+  getTextOverlayLeftPx(overlay: SessionTextOverlay): number {
+    const r = this.getVideoVisibleRect();
+    return r.left + ((overlay.x_pct ?? 50) / 100) * r.width;
+  }
+
+  getTextOverlayTopPx(overlay: SessionTextOverlay): number {
+    const r = this.getVideoVisibleRect();
+    return r.top + ((overlay.y_pct ?? 50) / 100) * r.height;
+  }
+
+  onTextOverlayPointerDown(event: PointerEvent, overlay: SessionTextOverlay, textEl: HTMLElement): void {
+    event.stopPropagation();
+    event.preventDefault();
+
+    this.selectedTextOverlayId = overlay.id;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const videoRect = this.getVideoVisibleRect();
+
+    const currentLeft = videoRect.left + ((overlay.x_pct ?? 50) / 100) * videoRect.width;
+    const currentTop = videoRect.top + ((overlay.y_pct ?? 50) / 100) * videoRect.height;
+
+    let hasMoved = false;
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+      if (!hasMoved && Math.hypot(dx, dy) > 3) {
+        hasMoved = true;
+      }
+      if (hasMoved) {
+        const halfW = (textEl.offsetWidth || 80) / 2;
+        const halfH = (textEl.offsetHeight || 30) / 2;
+
+        const targetCx = currentLeft + dx - videoRect.left;
+        const targetCy = currentTop + dy - videoRect.top;
+
+        const minCx = halfW;
+        const maxCx = Math.max(minCx, videoRect.width - halfW);
+        const minCy = halfH;
+        const maxCy = Math.max(minCy, videoRect.height - halfH);
+
+        const clampedCx = Math.max(minCx, Math.min(maxCx, targetCx));
+        const clampedCy = Math.max(minCy, Math.min(maxCy, targetCy));
+
+        overlay.x_pct = (clampedCx / (videoRect.width || 1)) * 100;
+        overlay.y_pct = (clampedCy / (videoRect.height || 1)) * 100;
+
+        this.cdr.markForCheck();
+      }
+    };
+
+    const onPointerUp = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+
+      if (hasMoved) {
+        this.textOverlaysChange.emit(this.textOverlays);
+      } else {
+        this.openEditTextOverlayModal(overlay);
+      }
+      this.cdr.markForCheck();
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+  }
+
+  onVideoWrapperClick(event: MouseEvent): void {
+    if (this.selectedTextOverlayId || this.selectedPhotoOverlayId) {
+      this.selectedTextOverlayId = null;
+      this.selectedPhotoOverlayId = null;
+      this.cdr.markForCheck();
+    }
+  }
+
+  trackByOverlayId(index: number, overlay: SessionTextOverlay): string {
+    return overlay.id;
+  }
+
+  // ---- Split Points ----
+
+  /** Creates a split point at the current playhead position. */
+  addSplitPoint(): void {
+    const currentMs = Math.round(this.displayCurrentTime * 1000);
+    // Prevent duplicates (within 50ms tolerance)
+    const isDuplicate = this.splitPoints.some(
+      (sp) => Math.abs(sp - currentMs) < 50
+    );
+    if (isDuplicate) return;
+
+    const next = [...this.splitPoints, currentMs].sort((a, b) => a - b);
+    this.splitPoints = next;
+    this.splitPointsChange.emit(next);
+    this.cdr.markForCheck();
+  }
+
+  /** Triggers deletion of the currently selected section. */
+  onDeleteSectionClick(): void {
+    if (this.hasSelectedSection) {
+      this.deleteSection.emit();
+    }
+  }
+
+  /** Emits addMediaRequest so the parent editor can open the file picker. */
+  onAddMediaClick(): void {
+    this.addMediaRequest.emit();
+  }
+
+  // ---- Photo Overlays ----
+
+  /** Opens the two-step photo popover (step 1: upload icon). */
+  openPhotoModal(event?: Event): void {
+    event?.stopPropagation();
+    this.wasPlayingBeforeModal = this.isPlaying;
+    if (this.isPlaying) {
+      this.pause();
+    }
+    const startSec = this.currentTime;
+    const defaultDuration = 5;
+    const endSec = this.duration > 0 ? Math.min(this.duration, startSec + defaultDuration) : startSec + defaultDuration;
+    this.textModalStartTimeStr = this.formatTimeInput(startSec);
+    this.textModalEndTimeStr = this.formatTimeInput(endSec > startSec ? endSec : startSec + defaultDuration);
+    this.photoModalDataUrl = null;
+    this.photoModalWidthPct = 0;
+    this.photoModalHeightPct = 0;
+    this.photoModalStep = 'upload';
+
+    const btn = (event?.currentTarget as HTMLElement) || this.photoToolBtnRef?.nativeElement;
+    this.updatePhotoModalPosition(btn);
+    this.isPhotoModalOpen = true;
+    this.cdr.markForCheck();
+  }
+
+  /** Positions the photo popover anchored above the Photo button. */
+  updatePhotoModalPosition(target?: HTMLElement | null): void {
+    const btn =
+      target ||
+      this.photoToolBtnRef?.nativeElement ||
+      (document.querySelector('.photo-tool-btn') as HTMLElement | null);
+    const panelWidth = 300;
+    const panelEstimatedHeight = 240;
+    const padding = 12;
+
+    if (btn) {
+      const rect = btn.getBoundingClientRect();
+      const idealLeft = rect.left + rect.width / 2 - panelWidth / 2;
+      this.photoModalLeft = Math.max(
+        padding,
+        Math.min(window.innerWidth - panelWidth - padding, idealLeft)
+      );
+      let bottom = window.innerHeight - rect.top + 8;
+      if (window.innerHeight - bottom - panelEstimatedHeight < padding) {
+        bottom = Math.max(padding, window.innerHeight - panelEstimatedHeight - padding);
+      }
+      this.photoModalBottom = Math.max(padding, bottom);
+    } else {
+      this.photoModalLeft = Math.max(padding, window.innerWidth - panelWidth - 24);
+      this.photoModalBottom = 70;
+    }
+  }
+
+  /** Called by the hidden file input inside the photo modal (step 1). */
+  onPhotoFileSelectedForModal(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    input.value = '';
+
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const dataUrl = e.target?.result as string;
+      if (!dataUrl) return;
+
+      const img = new Image();
+      img.onload = () => {
+        const naturalW = img.naturalWidth || 300;
+        const naturalH = img.naturalHeight || 300;
+        const aspect = naturalW / naturalH;
+
+        const videoRect = this.getVideoVisibleRect();
+        const rectW = videoRect.width > 0 ? videoRect.width : 800;
+        const rectH = videoRect.height > 0 ? videoRect.height : 450;
+
+        let defaultWidthPx = 300;
+        let defaultHeightPx = 300;
+        if (aspect >= 1) {
+          defaultWidthPx = 300;
+          defaultHeightPx = Math.round(300 / aspect);
+        } else {
+          defaultHeightPx = 300;
+          defaultWidthPx = Math.round(300 * aspect);
+        }
+
+        this.photoModalDataUrl = dataUrl;
+        this.photoModalWidthPct = Math.min(100, Math.max(5, (defaultWidthPx / rectW) * 100));
+        this.photoModalHeightPct = Math.min(100, Math.max(5, (defaultHeightPx / rectH) * 100));
+        // Advance to the duration step
+        this.photoModalStep = 'duration';
+        this.cdr.markForCheck();
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  /** Commits the photo overlay and closes the modal. */
+  savePhotoModal(): void {
+    if (!this.photoModalDataUrl || !this.isTimeRangeValid) return;
+    const startMs = Math.round(this.parsedStartTime! * 1000);
+    const endMs = Math.round(this.parsedEndTime! * 1000);
+    const newOverlay: SessionPhotoOverlay = {
+      id: `photo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      image_url: this.photoModalDataUrl,
+      start_ms: startMs,
+      end_ms: endMs,
+      x_pct: 50,
+      y_pct: 50,
+      width_pct: this.photoModalWidthPct,
+      height_pct: this.photoModalHeightPct,
+    };
+    this.photoOverlays = [...this.photoOverlays, newOverlay];
+    this.selectedPhotoOverlayId = newOverlay.id;
+    this.photoOverlaysChange.emit(this.photoOverlays);
+    this.isPhotoModalOpen = false;
+    this.photoModalDataUrl = null;
+    if (this.wasPlayingBeforeModal) {
+      void this.play();
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Cancels the photo modal at any step. */
+  cancelPhotoModal(): void {
+    this.isPhotoModalOpen = false;
+    this.photoModalDataUrl = null;
+    if (this.wasPlayingBeforeModal) {
+      void this.play();
+    }
+    this.cdr.markForCheck();
+  }
+
+  isPhotoOverlayVisible(overlay: SessionPhotoOverlay): boolean {
+    const currentSec = this.currentTime;
+    const startSec = overlay.start_ms / 1000;
+    const endSec = overlay.end_ms / 1000;
+    if (this.selectedPhotoOverlayId === overlay.id) {
+      return true;
+    }
+    return currentSec >= startSec && currentSec <= endSec;
+  }
+
+  getPhotoOverlayLeftPx(overlay: SessionPhotoOverlay): number {
+    const r = this.getVideoVisibleRect();
+    return r.left + ((overlay.x_pct ?? 50) / 100) * r.width;
+  }
+
+  getPhotoOverlayTopPx(overlay: SessionPhotoOverlay): number {
+    const r = this.getVideoVisibleRect();
+    return r.top + ((overlay.y_pct ?? 50) / 100) * r.height;
+  }
+
+  getPhotoOverlayWidthPx(overlay: SessionPhotoOverlay): number {
+    const r = this.getVideoVisibleRect();
+    return ((overlay.width_pct ?? 25) / 100) * r.width;
+  }
+
+  getPhotoOverlayHeightPx(overlay: SessionPhotoOverlay): number {
+    const r = this.getVideoVisibleRect();
+    return ((overlay.height_pct ?? 25) / 100) * r.height;
+  }
+
+  onPhotoOverlayPointerDown(event: PointerEvent, overlay: SessionPhotoOverlay, photoEl: HTMLElement): void {
+    event.stopPropagation();
+    event.preventDefault();
+
+    this.selectedPhotoOverlayId = overlay.id;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const videoRect = this.getVideoVisibleRect();
+
+    const currentLeft = videoRect.left + ((overlay.x_pct ?? 50) / 100) * videoRect.width;
+    const currentTop = videoRect.top + ((overlay.y_pct ?? 50) / 100) * videoRect.height;
+
+    let hasMoved = false;
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+      if (!hasMoved && Math.hypot(dx, dy) > 3) {
+        hasMoved = true;
+      }
+      if (hasMoved) {
+        const halfW = (photoEl.offsetWidth || 100) / 2;
+        const halfH = (photoEl.offsetHeight || 100) / 2;
+
+        const targetCx = currentLeft + dx - videoRect.left;
+        const targetCy = currentTop + dy - videoRect.top;
+
+        const minCx = halfW;
+        const maxCx = Math.max(minCx, videoRect.width - halfW);
+        const minCy = halfH;
+        const maxCy = Math.max(minCy, videoRect.height - halfH);
+
+        const clampedCx = Math.max(minCx, Math.min(maxCx, targetCx));
+        const clampedCy = Math.max(minCy, Math.min(maxCy, targetCy));
+
+        overlay.x_pct = (clampedCx / (videoRect.width || 1)) * 100;
+        overlay.y_pct = (clampedCy / (videoRect.height || 1)) * 100;
+
+        this.cdr.markForCheck();
+      }
+    };
+
+    const onPointerUp = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+
+      if (hasMoved) {
+        this.photoOverlaysChange.emit(this.photoOverlays);
+      }
+      this.cdr.markForCheck();
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+  }
+
+  onPhotoOverlayResizePointerDown(event: PointerEvent, overlay: SessionPhotoOverlay, photoEl: HTMLElement): void {
+    event.stopPropagation();
+    event.preventDefault();
+
+    this.selectedPhotoOverlayId = overlay.id;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const videoRect = this.getVideoVisibleRect();
+
+    const startW = ((overlay.width_pct ?? 25) / 100) * videoRect.width;
+    const startH = ((overlay.height_pct ?? 25) / 100) * videoRect.height;
+    const aspect = startW / Math.max(startH, 1);
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+
+      const delta = Math.abs(dx) > Math.abs(dy) ? dx : dy * aspect;
+      let newW = Math.max(40, startW + delta * 2);
+      let newH = newW / aspect;
+
+      if (videoRect.width > 0 && newW > videoRect.width) {
+        newW = videoRect.width;
+        newH = newW / aspect;
+      }
+      if (videoRect.height > 0 && newH > videoRect.height) {
+        newH = videoRect.height;
+        newW = newH * aspect;
+      }
+
+      overlay.width_pct = (newW / (videoRect.width || 1)) * 100;
+      overlay.height_pct = (newH / (videoRect.height || 1)) * 100;
+
+      this.cdr.markForCheck();
+    };
+
+    const onPointerUp = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      this.photoOverlaysChange.emit(this.photoOverlays);
+      this.cdr.markForCheck();
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+  }
+
+  deletePhotoOverlay(id: string, event?: Event): void {
+    event?.stopPropagation();
+    event?.preventDefault();
+    this.photoOverlays = this.photoOverlays.filter((o) => o.id !== id);
+    if (this.selectedPhotoOverlayId === id) {
+      this.selectedPhotoOverlayId = null;
+    }
+    this.photoOverlaysChange.emit(this.photoOverlays);
+    this.cdr.markForCheck();
+  }
+
+  showPhotoOverlayMarkerTooltip(event: Event, overlay: SessionPhotoOverlay): void {
+    const marker = event.currentTarget as HTMLElement | null;
+    if (!marker) return;
+    const rect = marker.getBoundingClientRect();
+    const startLabel = this.formatTime(overlay.start_ms / 1000);
+    const endLabel = this.formatTime(overlay.end_ms / 1000);
+    const text = `Photo Overlay  ${startLabel} – ${endLabel}`;
+    this.textOverlayMarkerTooltip = {
+      text,
+      left: rect.left + rect.width / 2,
+      top: rect.top - 8,
+    };
+    this.cdr.markForCheck();
+  }
+
+  trackByPhotoOverlayId(index: number, overlay: SessionPhotoOverlay): string {
+    return overlay.id;
   }
 }

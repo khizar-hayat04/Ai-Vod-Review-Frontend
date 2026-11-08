@@ -1,11 +1,12 @@
 import { Component, ElementRef, Input, ViewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { RouterLink } from '@angular/router';
 import { PlayerProfileCard, ProfileTestimonial } from './player-profile.service';
 
 @Component({
   selector: 'app-profile-card',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, RouterLink],
   templateUrl: './profile-card.component.html',
   styleUrl: './profile-card.component.css',
 })
@@ -18,6 +19,8 @@ export class ProfileCardComponent {
   @Input() qrDataUrl: string | null = null;
   /** Shown when there are no featured testimonials. */
   @Input() emptyFeaturedHint = 'No featured testimonials yet.';
+  /** When true, team banners link to the player's roster page. */
+  @Input() linkTeams = false;
 
   /** DOM node for html2canvas export. */
   getCaptureElement(): HTMLElement {

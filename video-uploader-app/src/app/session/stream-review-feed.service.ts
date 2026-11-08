@@ -1,11 +1,12 @@
 import { Injectable, signal } from '@angular/core';
 import { SessionSyncService } from '../sessions/session-sync.service';
 
-export type StreamFeedId = 'coach' | 'player';
+/** App userId (preferred) or Daily session key identifying an active screen sharer. */
+export type StreamFeedId = string;
 
 /**
- * Shared main-feed selection for stream_review (coach ↔ player).
- * Media comes from Daily; this only tracks which role's share is the main view.
+ * Shared main-feed selection for stream / team review.
+ * Media comes from Daily; this only tracks which sharer's feed is the main view.
  */
 @Injectable({ providedIn: 'root' })
 export class StreamReviewFeedService {
@@ -15,7 +16,7 @@ export class StreamReviewFeedService {
     this.selectedFeed.set(null);
   }
 
-  /** Inbound Realtime feed_select from the other participant. */
+  /** Inbound Realtime feed_select from another participant. */
   applyRemoteSelect(feed: StreamFeedId): void {
     this.selectedFeed.set(feed);
   }
@@ -27,28 +28,28 @@ export class StreamReviewFeedService {
   }
 
   /**
-   * When a share starts and nothing is selected yet, that role becomes main.
-   * Broadcast so both sides agree (self:false means the starter must set locally).
+   * When a share starts and nothing is selected yet, that sharer becomes main.
+   * Broadcast so everyone agrees (self:false means the starter must set locally).
    */
-  onShareStarted(role: StreamFeedId, sync: SessionSyncService): void {
+  onShareStarted(feedId: StreamFeedId, sync: SessionSyncService): void {
     if (this.selectedFeed() != null) return;
-    this.selectedFeed.set(role);
-    sync.broadcast({ type: 'feed_select', feed: role });
+    this.selectedFeed.set(feedId);
+    sync.broadcast({ type: 'feed_select', feed: feedId });
   }
 
   /**
-   * If the selected feed stops, auto-switch to the other active share, or clear.
+   * If the selected feed stops, auto-switch to another active share, or clear.
    */
   onShareStopped(
-    role: StreamFeedId,
-    otherActive: boolean,
+    feedId: StreamFeedId,
+    remainingActiveIds: StreamFeedId[],
     sync: SessionSyncService
   ): void {
-    if (this.selectedFeed() !== role) return;
-    const other: StreamFeedId = role === 'coach' ? 'player' : 'coach';
-    if (otherActive) {
-      this.selectedFeed.set(other);
-      sync.broadcast({ type: 'feed_select', feed: other });
+    if (this.selectedFeed() !== feedId) return;
+    const next = remainingActiveIds.find((id) => id !== feedId) ?? null;
+    if (next) {
+      this.selectedFeed.set(next);
+      sync.broadcast({ type: 'feed_select', feed: next });
     } else {
       this.selectedFeed.set(null);
     }

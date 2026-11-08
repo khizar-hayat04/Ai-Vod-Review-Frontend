@@ -5,6 +5,7 @@ import {
   AfterViewChecked,
   ViewChild,
   ElementRef,
+  Input,
   ChangeDetectorRef,
   inject,
   computed,
@@ -42,7 +43,9 @@ import {
   StreamReviewFeedService,
 } from './stream-review-feed.service';
 import { SessionPresenceRosterComponent } from './session-presence-roster.component';
+import { DrawToolbarComponent, DrawToolbarTool } from './draw-toolbar.component';
 import { formatSessionElapsed } from './session-timer';
+import { NativeVideoSource, VideoSource, YouTubeVideoSource } from './video-source';
 
 interface WatchStroke {
   tool: DrawToolSync;
@@ -56,6 +59,8 @@ interface WatchAnnotation {
   category: FlagCategorySync;
   text: string;
   kind: 'note' | 'flag';
+  playerId?: string | null;
+  playerName?: string | null;
   priorSessionNumbers?: number[];
 }
 
@@ -74,15 +79,19 @@ const RESUME_END_MARGIN_SEC = 5;
     PipOverlayComponent,
     AppHeaderComponent,
     SessionPresenceRosterComponent,
+    DrawToolbarComponent,
   ],
   templateUrl: './session-watch.component.html',
   styleUrl: './session-watch.component.css',
 })
 export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecked {
+  @Input() videoSource?: VideoSource;
   @ViewChild('videoEl') videoElRef?: ElementRef<HTMLVideoElement>;
+  @ViewChild('youtubeVideoHost') youtubeVideoHostRef?: ElementRef<HTMLDivElement>;
   @ViewChild('canvasEl') canvasElRef?: ElementRef<HTMLCanvasElement>;
   @ViewChild('videoWrapper') videoWrapperRef?: ElementRef<HTMLDivElement>;
   @ViewChild('screenShareVideo') screenShareVideoRef?: ElementRef<HTMLVideoElement>;
+  @ViewChild(DrawToolbarComponent) drawToolbar?: DrawToolbarComponent;
 
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -109,6 +118,14 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     return this.presentRoster().filter((p) => p.userId && p.userId !== selfId);
   });
 
+  /** Team Review: coach-gated permissions (default locked). */
+  readonly canStream = signal(false);
+  readonly canDraw = signal(false);
+  isDrawMode = false;
+  currentDrawTool: DrawToolbarTool = 'pen';
+  currentDrawColor = '#f5f5f5';
+  readonly kickedMessage = signal<string | null>(null);
+
   readonly status = computed<SessionStatus | null>(() => this.session()?.status ?? null);
   readonly isStreamReview = computed(
     () =>
@@ -122,20 +139,26 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   readonly isClassicLive = computed(
     () => (this.session()?.session_type ?? null) === ('live' satisfies SessionType)
   );
+  readonly isSoloRecording = computed(
+    () => (this.session()?.session_type ?? null) === ('solo_recording' satisfies SessionType)
+  );
+  readonly narrationReady = computed(
+    () => this.isSoloRecording() && this.session()?.narration_status === 'ready' && !!this.session()?.narration_video_url
+  );
   /** Team Path B — live screen share, no VOD (same shell as Stream Review). */
   readonly isTeamStreamMode = computed(
-    () => this.isTeamReview() && !this.session()?.video_url
+    () => this.isTeamReview() && this.status() === 'live'
   );
   /** Team Path A — uploaded VOD with multi-player sync. */
   readonly isTeamVodMode = computed(
-    () => this.isTeamReview() && !!this.session()?.video_url
+    () => this.isTeamReview() && (!!this.session()?.video_url || !!this.session()?.youtube_video_id)
   );
   /**
    * Stream Review + Team Review stream option share the classic live watch shell
    * (main screen feed, dual share, notes panel).
    */
   readonly isLiveStreamShell = computed(
-    () => this.isStreamReview() || this.isTeamStreamMode()
+    () => (this.isStreamReview() || this.isTeamStreamMode()) && this.status() === 'live'
   );
   readonly isWaiting = computed(() => this.status() === 'awaiting_coach_accept');
   readonly isDeclined = computed(() => this.status() === 'declined');
@@ -155,6 +178,7 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
       this.status() === 'reviewing' ||
       this.status() === 'completed'
   );
+  readonly isCoachReview = computed(() => this.auth.role() === 'coach');
   readonly showWaitingOverlay = computed(
     () => this.isWaiting() && !this.isReviewing()
   );
@@ -200,45 +224,45 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   });
 
   readonly streamSelectedFeed = this.streamFeed.selectedFeed;
-  readonly streamCoachActive = computed(() => this.voice.isRoleSharing('coach'));
-  readonly streamPlayerActive = computed(() => this.voice.isRoleSharing('player'));
+  readonly activeStreamers = computed(() => this.voice.activeScreenShares());
   readonly streamMainStream = computed(() => {
     if (!this.isLiveStreamShell() || this.isReviewing()) return null;
     const selected = this.streamSelectedFeed();
     if (!selected) return null;
-    return this.voice.screenStreamForRole(selected);
+    return this.voice.screenStreamForUser(selected);
   });
-  readonly streamMainFeedLabel = computed(() => {
+  readonly nowWatchingLabel = computed(() => {
+    if (!this.isLiveStreamShell() || this.isReviewing()) return null;
     const selected = this.streamSelectedFeed();
-    if (selected === 'coach') return "Coach's Screen";
-    if (selected === 'player') return "Player's Screen";
-    return null;
+    if (!selected) return null;
+    const share = this.activeStreamers().find((s) => s.userId === selected);
+    if (!share) return null;
+    const connected = this.presentRoster().length;
+    const presenterPresent = this.presentRoster().some((p) => p.userId === selected);
+    const viewers = Math.max(0, connected - (presenterPresent ? 1 : 0));
+    return `Now Watching: ${share.displayName}'s Stream · ${viewers} watching`;
   });
 
-  private prevStreamCoachActive = false;
-  private prevStreamPlayerActive = false;
+  private prevActiveShareIds = new Set<string>();
 
-  /** Auto-select / clear main feed when either side starts or stops sharing. */
+  /** Auto-select / clear main feed when sharers start or stop. */
   private readonly watchStreamFeedLifecycle = effect(() => {
     if (!this.isLiveStreamShell() || this.isReviewing()) return;
-    const coachActive = this.streamCoachActive();
-    const playerActive = this.streamPlayerActive();
+    const shares = this.activeStreamers();
+    const ids = new Set(shares.map((s) => s.userId));
 
     untracked(() => {
-      if (coachActive && !this.prevStreamCoachActive) {
-        this.streamFeed.onShareStarted('coach', this.sessionSync);
-      } else if (!coachActive && this.prevStreamCoachActive) {
-        this.streamFeed.onShareStopped('coach', playerActive, this.sessionSync);
+      for (const id of ids) {
+        if (!this.prevActiveShareIds.has(id)) {
+          this.streamFeed.onShareStarted(id, this.sessionSync);
+        }
       }
-
-      if (playerActive && !this.prevStreamPlayerActive) {
-        this.streamFeed.onShareStarted('player', this.sessionSync);
-      } else if (!playerActive && this.prevStreamPlayerActive) {
-        this.streamFeed.onShareStopped('player', coachActive, this.sessionSync);
+      for (const id of this.prevActiveShareIds) {
+        if (!ids.has(id)) {
+          this.streamFeed.onShareStopped(id, [...ids], this.sessionSync);
+        }
       }
-
-      this.prevStreamCoachActive = coachActive;
-      this.prevStreamPlayerActive = playerActive;
+      this.prevActiveShareIds = ids;
       this.cdr.markForCheck();
     });
   });
@@ -264,7 +288,7 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   zoomOffsetY = 0;
 
   strokes: WatchStroke[] = [];
-  private redoStack: WatchStroke[] = [];
+  redoStack: WatchStroke[] = [];
   annotations: WatchAnnotation[] = [];
   annotationFilter: AnnotationFilter = 'all';
   explanationMarkers: ExplanationRow[] = [];
@@ -278,6 +302,9 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   private ctx: CanvasRenderingContext2D | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private canvasReady = false;
+  private isDrawing = false;
+  private strokeStart: SyncPoint | null = null;
+  private currentStroke: WatchStroke | null = null;
   private applyingRemote = false;
   /** Coach wants the follower video playing — prevents onPlay() from pausing us. */
   private remotePlaying = false;
@@ -295,6 +322,9 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   private explanationReplayRaf: number | null = null;
   private explanationAudioEndedHandler: (() => void) | null = null;
   private explanationAudioTimeHandler: (() => void) | null = null;
+  private activeVideoSource: VideoSource | null = null;
+  private sourceCreationPending = false;
+  private sourceSubscriptions: Array<() => void> = [];
 
   /** Playback resume: set once the stored position is known, cleared after seeking. */
   private resumePosition: number | null = null;
@@ -318,6 +348,14 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     return this.loopStart != null && this.loopEnd != null;
   }
 
+  get reviewDuration(): number {
+    return this.duration;
+  }
+
+  get reviewPosition(): number {
+    return this.currentTime;
+  }
+
   get loopSegmentLeft(): number {
     if (this.duration <= 0 || this.loopStart == null) return 0;
     return (this.loopStart / this.duration) * 100;
@@ -339,9 +377,50 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   }
 
   ngAfterViewChecked(): void {
-    if (!this.canvasReady && this.canvasElRef && this.videoElRef) {
+    this.ensureVideoSource();
+    if (!this.canvasReady && this.canvasElRef && (this.videoElRef || this.youtubeVideoHostRef)) {
       this.setupCanvas();
     }
+  }
+
+  private ensureVideoSource(): void {
+    const element = this.videoElRef?.nativeElement;
+    const youtubeHost = this.youtubeVideoHostRef?.nativeElement;
+    if (this.activeVideoSource || this.sourceCreationPending || (!element && !youtubeHost)) return;
+    if (this.session()?.youtube_video_id && youtubeHost) {
+      this.sourceCreationPending = true;
+      void YouTubeVideoSource.create(youtubeHost, this.session()!.youtube_video_id!).then(
+        (source) => {
+          this.sourceCreationPending = false;
+          this.installVideoSource(source);
+        },
+        () => {
+          this.sourceCreationPending = false;
+          this.loadError.set("This video can't be embedded — try a different link, or download and upload the file instead.");
+        }
+      );
+      return;
+    }
+    if (element) this.installVideoSource(this.videoSource ?? new NativeVideoSource(element));
+  }
+
+  private installVideoSource(source: VideoSource): void {
+    if (this.activeVideoSource) {
+      if (source instanceof NativeVideoSource) source.destroy();
+      else source.destroy();
+      return;
+    }
+    this.activeVideoSource = source;
+    this.sourceSubscriptions = [
+      source.onReady(() => this.onLoadedMetadata()),
+      source.onTimeUpdate(() => this.onTimeUpdate()),
+      source.onPlay(() => this.onPlay()),
+      source.onPause(() => this.onPause()),
+    ];
+  }
+
+  private get source(): VideoSource | null {
+    return this.activeVideoSource;
   }
 
   ngOnDestroy(): void {
@@ -357,12 +436,14 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     this.statusChannel = null;
     void this.sessionSync.leave();
     void this.voice.leave();
+    this.sourceSubscriptions.forEach((unsubscribe) => unsubscribe());
+    this.activeVideoSource?.destroy();
+    this.activeVideoSource = null;
   }
 
   selectStreamFeed(feed: StreamFeedId): void {
     if (!this.isLiveStreamShell() || this.isReviewing()) return;
-    if (feed === 'coach' && !this.streamCoachActive()) return;
-    if (feed === 'player' && !this.streamPlayerActive()) return;
+    if (!this.voice.isUserSharing(feed)) return;
     this.streamFeed.chooseFeed(feed, this.sessionSync);
     this.cdr.markForCheck();
   }
@@ -370,6 +451,9 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   toggleStreamScreenShare(): void {
     if (!this.isLiveStreamShell() || this.isReviewing()) return;
     if (!this.voice.enabled || !this.voice.isJoined()) return;
+    if (this.isTeamReview() && !this.canStream() && !this.voice.isScreenSharing()) {
+      return;
+    }
     if (this.voice.isScreenSharing()) {
       this.voice.stopScreenShare();
     } else {
@@ -380,6 +464,152 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
 
   formatElapsed(totalSeconds: number): string {
     return formatSessionElapsed(totalSeconds);
+  }
+
+  onDrawOpenChange(open: boolean): void {
+    if (!this.canDraw() && open) {
+      this.isDrawMode = false;
+      this.cdr.markForCheck();
+      return;
+    }
+    this.isDrawMode = open;
+    if (open) {
+      this.setupCanvas();
+    }
+    this.cdr.markForCheck();
+  }
+
+  onDrawToolChange(tool: DrawToolbarTool): void {
+    this.currentDrawTool = tool;
+    this.isDrawMode = true;
+    this.cdr.markForCheck();
+  }
+
+  onDrawColorChange(color: string): void {
+    this.currentDrawColor = color;
+    this.isDrawMode = true;
+    this.cdr.markForCheck();
+  }
+
+  onToolbarExplanationSaved(row: ExplanationRow): void {
+    this.upsertExplanationMarker({
+      id: row.id,
+      video_timestamp: row.video_timestamp,
+    });
+    this.sessionSync.broadcast({
+      type: 'explanation_saved',
+      id: row.id,
+      video_timestamp: row.video_timestamp,
+    });
+    if (this.sessionId) {
+      void this.loadExplanationMarkers(this.sessionId);
+    }
+    this.cdr.markForCheck();
+  }
+
+  onDrawPointerDown(event: PointerEvent): void {
+    if (!this.isDrawMode || !this.canDraw()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const canvas = this.canvasElRef?.nativeElement;
+    if (!canvas) return;
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch {
+      // ignore
+    }
+    this.isDrawing = true;
+    const point = this.toNormalizedPoint(event);
+    this.strokeStart = point;
+    this.currentStroke = {
+      tool: this.currentDrawTool,
+      points: [point],
+      color: this.currentDrawColor,
+    };
+  }
+
+  onDrawPointerMove(event: PointerEvent): void {
+    if (!this.isDrawing || !this.currentStroke || !this.strokeStart) return;
+    event.preventDefault();
+    const point = this.toNormalizedPoint(event);
+    if (this.currentDrawTool === 'pen') {
+      this.currentStroke.points.push(point);
+    } else {
+      this.currentStroke.points = [this.strokeStart, point];
+    }
+    this.redrawStrokes();
+    this.drawStroke(this.currentStroke);
+  }
+
+  onDrawPointerUp(event?: PointerEvent): void {
+    const canvas = this.canvasElRef?.nativeElement;
+    if (event && canvas) {
+      try {
+        canvas.releasePointerCapture(event.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+    if (this.currentStroke && this.currentStroke.points.length >= 2) {
+      this.strokes.push(this.currentStroke);
+      this.redoStack = [];
+      const drawEvent = {
+        type: 'draw' as const,
+        tool: this.currentStroke.tool,
+        color: this.currentStroke.color,
+        points: this.currentStroke.points.map((p) => ({ x: p.x, y: p.y })),
+      };
+      this.sessionSync.broadcast(drawEvent);
+      this.drawToolbar?.bufferDraw(drawEvent);
+    }
+    this.currentStroke = null;
+    this.strokeStart = null;
+    this.isDrawing = false;
+    this.cdr.markForCheck();
+  }
+
+  undoLocalDraw(event?: MouseEvent): void {
+    event?.stopPropagation();
+    const last = this.strokes.pop();
+    if (last) {
+      this.redoStack.push(last);
+      this.redrawStrokes();
+      this.sessionSync.broadcast({ type: 'draw_undo' });
+      this.drawToolbar?.bufferDraw({ type: 'draw_undo' });
+      this.cdr.markForCheck();
+    }
+  }
+
+  redoLocalDraw(event?: MouseEvent): void {
+    event?.stopPropagation();
+    const restored = this.redoStack.pop();
+    if (restored) {
+      this.strokes.push(restored);
+      this.redrawStrokes();
+      this.sessionSync.broadcast({ type: 'draw_redo' });
+      this.drawToolbar?.bufferDraw({ type: 'draw_redo' });
+      this.cdr.markForCheck();
+    }
+  }
+
+  clearLocalDrawing(event?: MouseEvent): void {
+    event?.stopPropagation();
+    this.strokes = [];
+    this.redoStack = [];
+    this.redrawStrokes();
+    this.sessionSync.broadcast({ type: 'draw_clear' });
+    this.drawToolbar?.bufferDraw({ type: 'draw_clear' });
+    this.cdr.markForCheck();
+  }
+
+  private toNormalizedPoint(event: PointerEvent): SyncPoint {
+    const canvas = this.canvasElRef?.nativeElement;
+    if (!canvas) return { x: 0, y: 0 };
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (event.clientX - rect.left) / rect.width,
+      y: (event.clientY - rect.top) / rect.height,
+    };
   }
 
   private ensureSessionTimer(): void {
@@ -443,6 +673,7 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
         const joined = await this.joinTeamReviewIfNeeded(row);
         if (!joined) return;
         row = joined;
+        await this.refreshOwnPermissions(row.id);
       }
 
       this.session.set(row);
@@ -460,7 +691,7 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
         row.status === 'live' &&
         (row.session_type === 'stream_review' ||
           row.session_type === 'live' ||
-          (row.session_type === 'team_review' && !row.video_url));
+          row.session_type === 'team_review');
 
       if (isReviewAccess) {
         // Direct open from workspace (or post-live reviewing) — no live voice/sync.
@@ -500,6 +731,14 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
             if (event.type === 'feed_select') {
               this.streamFeed.applyRemoteSelect(event.feed);
               this.cdr.markForCheck();
+              return;
+            }
+            if (event.type === 'participant_permissions') {
+              this.applyOwnPermissions(event);
+              return;
+            }
+            if (event.type === 'participant_kicked') {
+              this.handleKicked(event.playerId);
               return;
             }
             this.applySyncEvent(event);
@@ -627,6 +866,51 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     }
   }
 
+  private async refreshOwnPermissions(sessionId: string): Promise<void> {
+    const userId = this.auth.user()?.id;
+    if (!userId) return;
+    try {
+      const perms = await this.sessions.getTeamReviewPermissions(sessionId, userId);
+      this.applyPermissionState(perms.canStream, perms.canDraw);
+    } catch (err) {
+      console.warn('[session-watch] load permissions failed', err);
+    }
+  }
+
+  private applyOwnPermissions(event: {
+    playerId: string;
+    canStream: boolean;
+    canDraw: boolean;
+  }): void {
+    const selfId = this.auth.user()?.id;
+    if (!selfId || event.playerId !== selfId) return;
+    this.applyPermissionState(event.canStream, event.canDraw);
+  }
+
+  private applyPermissionState(canStream: boolean, canDraw: boolean): void {
+    this.canStream.set(canStream);
+    this.canDraw.set(canDraw);
+    if (!canStream && this.voice.isScreenSharing()) {
+      this.voice.stopScreenShare();
+    }
+    if (!canDraw) {
+      this.isDrawMode = false;
+    }
+    this.cdr.markForCheck();
+  }
+
+  private handleKicked(playerId: string): void {
+    const selfId = this.auth.user()?.id;
+    if (!selfId || playerId !== selfId) return;
+    if (this.voice.isJoined()) {
+      void this.voice.leave();
+    }
+    void this.sessionSync.leave();
+    this.kickedMessage.set('The coach removed you from this session.');
+    this.loadError.set('The coach removed you from this session.');
+    this.cdr.markForCheck();
+  }
+
   private startStatusPoll(sessionId: string): void {
     this.stopStatusPoll();
     if (
@@ -708,10 +992,11 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     this.redoStack = [];
     this.redrawStrokes();
 
+    const source = this.source;
     const video = this.videoElRef?.nativeElement;
-    if (video) {
-      video.pause();
-      video.muted = false;
+    if (source) {
+      source.pause();
+      if (video) video.muted = false;
       this.isPlaying = false;
     }
 
@@ -752,14 +1037,14 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   /** Seek to the stored position once both the row and the video metadata are known. */
   private applyResumePosition(): void {
     if (this.resumeApplied || this.resumePosition == null) return;
-    const video = this.videoElRef?.nativeElement;
-    if (!video || !this.isReviewing() || !(this.duration > 0)) return;
+    const source = this.source;
+    if (!source || !this.isReviewing() || !(this.duration > 0)) return;
 
     const position = this.resumePosition;
     this.resumeApplied = true;
     if (position <= 0 || position >= this.duration - RESUME_END_MARGIN_SEC) return;
 
-    video.currentTime = position;
+    source.seek(position);
     this.currentTime = position;
     this.lastSavedPosition = position;
     this.cdr.markForCheck();
@@ -806,7 +1091,12 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     this.stopStatusPoll();
     const name = this.auth.profile()?.display_name || 'Player';
     void this.voice
-      .joinSessionVoice({ sessionId: this.sessionId, userName: name, role: 'player' })
+      .joinSessionVoice({
+        sessionId: this.sessionId,
+        userName: name,
+        userId: this.auth.user()?.id,
+        role: 'player',
+      })
       .catch((err) => {
         console.error('[voice:player] join failed in maybeJoinVoice', err);
         this.voiceJoinStarted = false;
@@ -816,34 +1106,35 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
 
   private setupCanvas(): void {
     const canvas = this.canvasElRef?.nativeElement;
-    const video = this.videoElRef?.nativeElement;
-    if (!canvas || !video) return;
+    const target = this.videoElRef?.nativeElement ?? this.youtubeVideoHostRef?.nativeElement;
+    if (!canvas || !target) return;
 
     this.ctx = canvas.getContext('2d');
     this.canvasReady = true;
     this.resizeObserver = new ResizeObserver(() => this.syncCanvasSize());
-    this.resizeObserver.observe(video);
+    this.resizeObserver.observe(target);
     this.syncCanvasSize();
   }
 
   private syncCanvasSize(): void {
-    const video = this.videoElRef?.nativeElement;
     const canvas = this.canvasElRef?.nativeElement;
-    if (!video || !canvas || !this.ctx) return;
-    canvas.width = video.clientWidth;
-    canvas.height = video.clientHeight;
+    const target = this.videoElRef?.nativeElement ?? this.youtubeVideoHostRef?.nativeElement;
+    if (!target || !canvas || !this.ctx) return;
+    canvas.width = target.clientWidth;
+    canvas.height = target.clientHeight;
     this.redrawStrokes();
   }
 
   onLoadedMetadata(): void {
-    const video = this.videoElRef?.nativeElement;
-    if (!video) return;
-    this.duration = video.duration || 0;
+    const source = this.source;
+    if (!source) return;
+    this.duration = source.getDuration();
     this.persistDuration();
-    video.muted = !this.isReviewing();
+    const video = this.videoElRef?.nativeElement;
+    if (video) video.muted = !this.isReviewing();
     if (!this.isReviewing()) {
-      video.pause();
-      video.currentTime = 0;
+      source.pause();
+      source.seek(0);
       this.currentTime = 0;
     }
     this.applyResumePosition();
@@ -852,9 +1143,9 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   }
 
   onTimeUpdate(): void {
-    const video = this.videoElRef?.nativeElement;
-    if (!video) return;
-    this.currentTime = video.currentTime;
+    const source = this.source;
+    if (!source) return;
+    this.currentTime = source.getCurrentTime();
     this.cdr.markForCheck();
   }
 
@@ -907,18 +1198,19 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
 
   toggleLocalPlay(): void {
     if (!this.isReviewing()) return;
+    const source = this.source;
     const video = this.videoElRef?.nativeElement;
-    if (!video) return;
+    if (!source || !video) return;
     if (this.explanationPlaying()) {
       this.stopExplanationPlayback({ clearDrawings: true });
     }
-    if (video.paused) {
-      void video.play().then(() => {
+    if (!this.isPlaying) {
+      void source.play().then(() => {
         this.isPlaying = true;
         this.cdr.markForCheck();
       });
     } else {
-      video.pause();
+      source.pause();
       this.isPlaying = false;
       this.cdr.markForCheck();
     }
@@ -926,24 +1218,26 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
 
   onSeekBarInput(event: Event): void {
     if (!this.isReviewing()) return;
-    const video = this.videoElRef?.nativeElement;
-    if (!video) return;
+    const source = this.source;
+    if (!source) return;
     if (this.explanationPlaying()) {
       this.stopExplanationPlayback({ clearDrawings: true });
     }
     const value = Number((event.target as HTMLInputElement).value);
-    video.currentTime = value;
+    source.seek(value);
     this.currentTime = value;
     this.cdr.markForCheck();
   }
+
 
   /**
    * One-time user gesture to satisfy browser autoplay policy for this video
    * element. play()+pause() "unlocks" subsequent programmatic play() calls.
    */
   unlockPlayback(): void {
+    const source = this.source;
     const video = this.videoElRef?.nativeElement;
-    if (!video) return;
+    if (!source || !video) return;
 
     // User gesture is also a good moment to (re)attempt Daily mic join.
     if (this.status() === 'live') {
@@ -955,17 +1249,17 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
 
     console.log('[watch] unlockPlayback: play()+pause() under user gesture');
     this.applyingRemote = true;
-    void video
+    void source
       .play()
       .then(() => {
-        video.pause();
+        source.pause();
         video.muted = true;
         this.needsPlaybackUnlock.set(false);
         this.playBlockedMessage.set(null);
         console.log('[watch] unlockPlayback: unlocked successfully');
         if (this.pendingPlayAfterUnlock || this.remotePlaying) {
           this.pendingPlayAfterUnlock = false;
-          void this.applyRemotePlay(video);
+          void this.applyRemotePlay(source);
         } else {
           this.applyingRemote = false;
         }
@@ -1017,12 +1311,12 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     event?.preventDefault();
     event?.stopPropagation();
     if (!this.isReviewing()) return;
-    const video = this.videoElRef?.nativeElement;
-    if (!video) return;
+    const source = this.source;
+    if (!source) return;
     if (this.explanationPlaying()) {
       this.stopExplanationPlayback({ clearDrawings: true });
     }
-    video.currentTime = ann.timestamp;
+    source.seek(ann.timestamp);
     this.currentTime = ann.timestamp;
     this.cdr.markForCheck();
   }
@@ -1030,14 +1324,25 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   seekToExplanationMarker(marker: ExplanationRow, event?: Event): void {
     event?.preventDefault();
     event?.stopPropagation();
+    if (this.isSoloRecording()) {
+      const source = this.source;
+      if (!source) return;
+      if (this.explanationPlaying()) {
+        this.stopExplanationPlayback({ clearDrawings: true });
+      }
+      source.seek(marker.video_timestamp);
+      this.currentTime = marker.video_timestamp;
+      this.cdr.markForCheck();
+      return;
+    }
     if (this.isReviewing()) {
       void this.playExplanation(marker);
       return;
     }
-    const video = this.videoElRef?.nativeElement;
-    if (!video) return;
+    const source = this.source;
+    if (!source) return;
     this.applyingRemote = true;
-    video.currentTime = marker.video_timestamp;
+    source.seek(marker.video_timestamp);
     this.currentTime = marker.video_timestamp;
     this.applyingRemote = false;
     this.cdr.markForCheck();
@@ -1045,8 +1350,18 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
 
   async playExplanation(marker: ExplanationRow): Promise<void> {
     if (!this.isReviewing()) return;
-    const video = this.videoElRef?.nativeElement;
-    if (!video) return;
+    const source = this.source;
+    if (!source) return;
+
+    if (this.isSoloRecording()) {
+      if (this.explanationPlaying()) {
+        this.stopExplanationPlayback({ clearDrawings: true });
+      }
+      source.seek(marker.video_timestamp);
+      this.currentTime = marker.video_timestamp;
+      this.cdr.markForCheck();
+      return;
+    }
 
     // Prefer full row (with audio_url + draw_events) from latest fetch.
     let exp = this.explanationMarkers.find((m) => m.id === marker.id) ?? marker;
@@ -1063,9 +1378,9 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
 
     this.stopExplanationPlayback({ clearDrawings: true });
 
-    video.pause();
+    source.pause();
     this.isPlaying = false;
-    video.currentTime = exp.video_timestamp;
+    source.seek(exp.video_timestamp);
     this.currentTime = exp.video_timestamp;
 
     const events = this.normalizeDrawEvents(exp.draw_events);
@@ -1206,9 +1521,9 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
 
   private onExplanationAudioEnded(): void {
     this.stopExplanationPlayback({ clearDrawings: true });
-    const video = this.videoElRef?.nativeElement;
-    if (video) {
-      video.pause();
+    const source = this.source;
+    if (source) {
+      source.pause();
       this.isPlaying = false;
     }
     this.cdr.markForCheck();
@@ -1323,7 +1638,8 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
 
   private async loadExplanationMarkers(sessionId: string): Promise<void> {
     try {
-      this.explanationMarkers = await this.explanations.listForSession(sessionId);
+      const rows = await this.explanations.listForSession(sessionId);
+      this.explanationMarkers = rows;
       this.cdr.markForCheck();
     } catch (err) {
       console.error('[watch] failed to load explanation markers', err);
@@ -1343,6 +1659,8 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
             category: row.category,
             text,
             kind: (text ? 'note' : 'flag') as 'note' | 'flag',
+            playerId: row.player_id,
+            playerName: row.player_display_name,
           };
         })
         .sort((a, b) => a.timestamp - b.timestamp);
@@ -1361,7 +1679,7 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   private async enrichAnnotationsWithRecurringHistory(sessionId: string): Promise<void> {
     const session = this.session();
     const coachId = session?.coach_id;
-    const playerId = session?.player_id;
+    const playerId = session?.player_id || this.auth.user()?.id;
     if (!coachId || !playerId) return;
 
     const mistakeTexts = this.annotations
@@ -1525,11 +1843,11 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     // Independent review — ignore coach live broadcasts.
     if (this.isReviewing() || this.reviewModeEntered) return;
 
-    const video = this.videoElRef?.nativeElement;
+    const source = this.source;
 
     switch (event.type) {
       case 'playback': {
-        if (!video) {
+        if (!source) {
           console.warn('[watch] playback event ignored — video element missing');
           break;
         }
@@ -1537,14 +1855,14 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
         this.applyingRemote = true;
 
         // Only seek when meaningfully out of sync — avoid thrashing currentTime.
-        const drift = Math.abs(video.currentTime - event.currentTime);
+        const drift = Math.abs(source.getCurrentTime() - event.currentTime);
         if (drift > 0.35) {
           console.log('[watch] playback seek for drift', {
-            from: video.currentTime,
+            from: source.getCurrentTime(),
             to: event.currentTime,
             drift,
           });
-          video.currentTime = event.currentTime;
+          source.seek(event.currentTime);
         }
         this.currentTime = event.currentTime;
 
@@ -1557,30 +1875,30 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
             this.applyingRemote = false;
             break;
           }
-          void this.applyRemotePlay(video);
+          void this.applyRemotePlay(source);
         } else {
-          video.pause();
+          source.pause();
           this.isPlaying = false;
           this.pendingPlayAfterUnlock = false;
           this.applyingRemote = false;
-          console.log('[watch] playback pause applied at', video.currentTime);
+          console.log('[watch] playback pause applied at', source.getCurrentTime());
         }
         break;
       }
       case 'seek': {
-        if (!video) break;
+        if (!source) break;
         // Seek only — do not toggle play/pause here (avoids looking "stuck").
         this.applyingRemote = true;
-        video.currentTime = event.currentTime;
+        source.seek(event.currentTime);
         this.currentTime = event.currentTime;
         this.applyingRemote = false;
         console.log('[watch] seek applied →', event.currentTime, 'playing=', this.remotePlaying);
         break;
       }
       case 'speed': {
-        if (!video) break;
+        if (!source) break;
         this.playbackRate = event.rate;
-        video.playbackRate = event.rate;
+        source.setPlaybackRate(event.rate);
         break;
       }
       case 'zoom': {
@@ -1634,6 +1952,8 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
           category: event.category,
           text: event.text ?? '',
           kind: event.kind,
+          playerId: event.playerId ?? null,
+          playerName: event.playerName ?? null,
           priorSessionNumbers: priorSessionNumbers.length
             ? priorSessionNumbers
             : undefined,
@@ -1686,23 +2006,22 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     this.cdr.markForCheck();
   }
 
-  private async applyRemotePlay(video: HTMLVideoElement): Promise<void> {
+  private async applyRemotePlay(source: VideoSource): Promise<void> {
     this.applyingRemote = true;
     this.remotePlaying = true;
-    video.muted = true;
+    const video = this.videoElRef?.nativeElement;
+    if (video) video.muted = true;
 
     console.log('[watch] calling video.play()', {
-      currentTime: video.currentTime,
-      paused: video.paused,
-      muted: video.muted,
-      readyState: video.readyState,
+      currentTime: source.getCurrentTime(),
+      muted: this.videoElRef?.nativeElement?.muted ?? true,
+      readyState: this.videoElRef?.nativeElement?.readyState ?? 0,
     });
 
     try {
-      await video.play();
+      await source.play();
       console.log('[watch] video.play() resolved OK', {
-        currentTime: video.currentTime,
-        paused: video.paused,
+        currentTime: source.getCurrentTime(),
       });
       this.isPlaying = true;
       this.playBlockedMessage.set(null);

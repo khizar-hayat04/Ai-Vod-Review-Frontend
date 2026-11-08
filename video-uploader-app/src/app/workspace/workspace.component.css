@@ -51,25 +51,6 @@
   color: var(--text-primary);
 }
 
-.page-tools {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 1rem;
-}
-
-.public-link {
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--text-secondary);
-  text-decoration: none;
-}
-
-.public-link:hover {
-  color: var(--text-primary);
-}
-
 .teams-panel,
 .improvement-panel {
   position: relative;
@@ -92,6 +73,14 @@
 
 .teams-header .panel-desc {
   margin-bottom: 0;
+}
+
+.teams-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.65rem;
+  margin-left: auto;
 }
 
 .team-register-form {
@@ -255,12 +244,17 @@
 }
 
 .team-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
   border-top: 1px solid var(--border-subtle);
   padding-top: 0.85rem;
 }
 
 .team-row-btn {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
+  width: auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -287,6 +281,10 @@
   color: var(--text-secondary);
 }
 
+.team-manage-btn {
+  flex-shrink: 0;
+}
+
 .team-row-main {
   margin-bottom: 0;
   min-width: 0;
@@ -298,6 +296,60 @@
   gap: 0.75rem;
   border-top: 1px solid var(--border-subtle);
   padding-top: 0.85rem;
+}
+
+.team-detail-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.team-logo-upload {
+  position: relative;
+  display: inline-grid;
+  width: 52px;
+  height: 52px;
+  flex: 0 0 52px;
+  place-items: center;
+  cursor: pointer;
+}
+
+.team-logo-upload input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.avatar-logo {
+  display: block;
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
+}
+
+.logo-edit-hint {
+  position: absolute;
+  right: -0.2rem;
+  bottom: -0.2rem;
+  display: grid;
+  place-items: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  opacity: 0;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  transition: opacity 160ms ease;
+}
+
+.team-logo-upload:hover .logo-edit-hint,
+.team-logo-upload:focus-within .logo-edit-hint,
+.team-logo-upload.is-uploading .logo-edit-hint {
+  opacity: 1;
 }
 
 .roster-list {

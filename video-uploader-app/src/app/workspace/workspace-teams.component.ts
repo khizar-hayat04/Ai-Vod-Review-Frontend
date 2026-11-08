@@ -1,6 +1,7 @@
 import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { ActivatedRoute, Router } from '@angular/router';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { AuthService } from '../auth/auth.service';
 import { errorMessage } from '../supabase/supabase-error';
@@ -30,6 +31,8 @@ interface InviteSlot {
 export class WorkspaceTeamsComponent implements OnInit, OnDestroy {
   private readonly auth = inject(AuthService);
   private readonly teams = inject(TeamsService);
+  private readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute);
 
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
@@ -42,6 +45,8 @@ export class WorkspaceTeamsComponent implements OnInit, OnDestroy {
   readonly registering = signal(false);
   readonly registerError = signal<string | null>(null);
   readonly teamName = signal('');
+  readonly logoFile = signal<File | null>(null);
+  readonly logoUploading = signal(false);
   readonly inviteSlots = signal<InviteSlot[]>(this.emptySlots());
 
   /** When set, My Teams shows this team's management detail. */
@@ -89,6 +94,12 @@ export class WorkspaceTeamsComponent implements OnInit, OnDestroy {
     try {
       await this.loadTeams(coachId);
       this.bindTeamsRealtime(coachId);
+      const manageId = this.route.snapshot.queryParamMap.get('manage');
+      if (manageId) {
+        this.openTeamDetail(manageId);
+      } else if (this.route.snapshot.queryParamMap.get('register') === '1') {
+        this.openRegisterForm();
+      }
     } catch (err) {
       console.error('[workspace-teams] load failed', err);
       this.error.set(errorMessage(err, 'Failed to load teams.'));
@@ -126,6 +137,10 @@ export class WorkspaceTeamsComponent implements OnInit, OnDestroy {
     this.showRegisterForm.set(false);
     this.cancelDetailInvite();
     this.detailActionError.set(null);
+  }
+
+  openAnalysis(teamId: string): void {
+    void this.router.navigate(['/workspace/teams', teamId, 'analysis']);
   }
 
   closeTeamDetail(): void {
@@ -285,6 +300,7 @@ export class WorkspaceTeamsComponent implements OnInit, OnDestroy {
     this.showRegisterForm.set(true);
     this.registerError.set(null);
     this.teamName.set('');
+    this.logoFile.set(null);
     this.inviteSlots.set(this.emptySlots());
   }
 
@@ -292,11 +308,38 @@ export class WorkspaceTeamsComponent implements OnInit, OnDestroy {
     this.showRegisterForm.set(false);
     this.registerError.set(null);
     this.teamName.set('');
+    this.logoFile.set(null);
     this.inviteSlots.set(this.emptySlots());
   }
 
   onTeamName(value: string): void {
     this.teamName.set(value);
+  }
+
+  onLogoSelected(event: Event): void {
+    const file = (event.target as HTMLInputElement).files?.[0] ?? null;
+    this.registerError.set(file && file.type !== 'image/png' ? 'Team logos must be PNG files.' : null);
+    this.logoFile.set(file?.type === 'image/png' ? file : null);
+  }
+
+  async uploadTeamLogo(team: CoachTeamView, event: Event): Promise<void> {
+    const file = (event.target as HTMLInputElement).files?.[0] ?? null;
+    if (!file || this.logoUploading()) return;
+    if (file.type !== 'image/png') {
+      this.detailActionError.set('Team logos must be PNG files.');
+      return;
+    }
+    this.logoUploading.set(true);
+    this.detailActionError.set(null);
+    try {
+      await this.teams.uploadLogo(team.id, file);
+      const coachId = this.coachId();
+      if (coachId) await this.loadTeams(coachId);
+    } catch (err) {
+      this.detailActionError.set(errorMessage(err, 'Could not upload team logo.'));
+    } finally {
+      this.logoUploading.set(false);
+    }
   }
 
   onSlotFocus(index: number): void {
@@ -395,9 +438,11 @@ export class WorkspaceTeamsComponent implements OnInit, OnDestroy {
         coachId,
         teamName: this.teamName(),
         playerIds,
+        logo: this.logoFile(),
       });
       this.showRegisterForm.set(false);
       this.teamName.set('');
+      this.logoFile.set(null);
       this.inviteSlots.set(this.emptySlots());
       await this.loadTeams(coachId);
     } catch (err) {

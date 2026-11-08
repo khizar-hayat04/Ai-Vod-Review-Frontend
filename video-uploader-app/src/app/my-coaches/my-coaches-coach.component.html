@@ -37,51 +37,6 @@
       </article>
     </section>
 
-    <section class="panel hud-frame notes-block">
-      <button
-        type="button"
-        class="notes-header"
-        (click)="toggleNotes()"
-        [attr.aria-expanded]="notesOpen()"
-      >
-        <span class="notes-header-main">
-          <span class="session-chevron" aria-hidden="true">{{ notesOpen() ? '▾' : '▸' }}</span>
-          <span class="panel-title notes-title">My Notes</span>
-        </span>
-        <span class="notes-hint">Private — only you can see this</span>
-      </button>
-
-      @if (notesOpen()) {
-        <div class="notes-body">
-          <textarea
-            id="player-coach-notes"
-            class="notes-input"
-            rows="5"
-            [ngModel]="noteDraft()"
-            (ngModelChange)="onNoteDraft($event)"
-            (blur)="savePlayerNote()"
-            placeholder="Reflections and goals for training with this coach…"
-          ></textarea>
-          <div class="notes-actions">
-            <button
-              type="button"
-              class="save-btn"
-              [disabled]="noteSaving()"
-              (click)="savePlayerNote($event)"
-            >
-              {{ noteSaving() ? 'Saving…' : 'Save' }}
-            </button>
-            @if (noteSaved()) {
-              <span class="save-status">Saved</span>
-            }
-            @if (noteError(); as err) {
-              <span class="save-error">{{ err }}</span>
-            }
-          </div>
-        </div>
-      }
-    </section>
-
     <div class="detail-columns">
       <section class="panel hud-frame sessions-panel">
         <div class="sessions-heading">
@@ -372,7 +327,7 @@
             }
           }
         </svg>
-        <p class="panel-desc trend-caption">Mistakes flagged per session, oldest to newest.</p>
+        <p class="panel-desc trend-caption">Latest 10 sessions · mistakes flagged, oldest to newest.</p>
       } @else {
         <p class="panel-desc">Not enough sessions yet to show a trend.</p>
       }

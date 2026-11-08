@@ -19,6 +19,44 @@ import {
 
 type SessionSortKey = 'date' | 'length' | 'mistakes';
 
+interface TrendPoint {
+  x: number;
+  y: number;
+  count: number;
+  axisLabel: string;
+  showAxisLabel: boolean;
+  tooltip: string;
+}
+
+interface TrendGridLine {
+  y: number;
+  label: string;
+}
+
+/** Geometry for the hand-rolled SVG trend chart (no charting dependency). */
+interface MistakeTrend {
+  width: number;
+  height: number;
+  baseY: number;
+  labelY: number;
+  axisX: number;
+  points: TrendPoint[];
+  linePath: string;
+  areaPath: string;
+  gridLines: TrendGridLine[];
+}
+
+const CHART = {
+  width: 640,
+  height: 220,
+  padLeft: 38,
+  padRight: 16,
+  padTop: 16,
+  padBottom: 34,
+} as const;
+
+const TREND_SESSION_LIMIT = 10;
+
 @Component({
   selector: 'app-workspace-student',
   standalone: true,
@@ -69,6 +107,67 @@ export class WorkspaceStudentComponent implements OnInit {
   readonly topMistakesLoading = signal(false);
   readonly topMistakesError = signal<string | null>(null);
   readonly expandedGroupIndex = signal<number | null>(null);
+
+  /** Mistakes per session, oldest → newest. Latest 10 sessions only. */
+  readonly trend = computed<MistakeTrend | null>(() => {
+    const detail = this.detail();
+    if (!detail || detail.sessions.length < 2) return null;
+
+    const ordered = [...detail.sessions]
+      .sort((a, b) => a.sessionNumber - b.sessionNumber)
+      .slice(-TREND_SESSION_LIMIT);
+    if (ordered.length < 2) return null;
+
+    const counts = ordered.map((s) => s.mistakes.length);
+    const max = Math.max(1, ...counts);
+
+    const plotWidth = CHART.width - CHART.padLeft - CHART.padRight;
+    const plotHeight = CHART.height - CHART.padTop - CHART.padBottom;
+    const baseY = CHART.padTop + plotHeight;
+    const step = plotWidth / (ordered.length - 1);
+    const labelEvery = Math.ceil(ordered.length / 8);
+
+    const points: TrendPoint[] = ordered.map((session, index) => {
+      const count = session.mistakes.length;
+      return {
+        x: CHART.padLeft + index * step,
+        y: CHART.padTop + plotHeight * (1 - count / max),
+        count,
+        axisLabel: `S${session.sessionNumber}`,
+        showAxisLabel: index % labelEvery === 0 || index === ordered.length - 1,
+        tooltip: `Session ${session.sessionNumber} · ${this.formatSessionDate(
+          session.createdAt
+        )} — ${this.mistakeCountLabel(count)}`,
+      };
+    });
+
+    const linePath = points
+      .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+      .join(' ');
+    const first = points[0];
+    const last = points[points.length - 1];
+    const areaPath = `${linePath} L ${last.x.toFixed(1)} ${baseY} L ${first.x.toFixed(
+      1
+    )} ${baseY} Z`;
+
+    const tickValues = [...new Set([0, Math.round(max / 2), max])].sort((a, b) => a - b);
+    const gridLines: TrendGridLine[] = tickValues.map((value) => ({
+      y: CHART.padTop + plotHeight * (1 - value / max),
+      label: String(value),
+    }));
+
+    return {
+      width: CHART.width,
+      height: CHART.height,
+      baseY,
+      labelY: baseY + 20,
+      axisX: CHART.padLeft,
+      points,
+      linePath,
+      areaPath,
+      gridLines,
+    };
+  });
 
   /** Tags this coach has already given this student. */
   readonly givenEndorsements = signal<Set<string>>(new Set());

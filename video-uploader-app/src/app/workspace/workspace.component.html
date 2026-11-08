@@ -1,9 +1,3 @@
-@if (coachId(); as cid) {
-  <div class="page-tools">
-    <a class="public-link" [routerLink]="['/c', cid]">Public card →</a>
-  </div>
-}
-
 @if (loading()) {
   <p class="status-line">Loading students…</p>
 } @else if (error()) {

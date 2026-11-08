@@ -11,6 +11,7 @@ import {
   untracked,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { SessionsService } from '../sessions/sessions.service';
@@ -23,6 +24,7 @@ import { ExplanationsService } from '../sessions/explanations.service';
 import { VoiceSessionService } from '../voice/voice-session.service';
 import { VideoReviewComponent } from '../video-review.component';
 import { AuthService } from '../auth/auth.service';
+import { errorMessage } from '../supabase/supabase-error';
 import { ReviewSession, SessionType } from '../sessions/session.model';
 import {
   StreamFeedId,
@@ -31,12 +33,15 @@ import {
 import { AppHeaderComponent } from '../shared/app-header/app-header.component';
 import { SessionPresenceRosterComponent } from './session-presence-roster.component';
 import { SessionEndSummary, formatSessionElapsed } from './session-timer';
+import { SoloNarrationService } from './solo-narration.service';
+import { SoloReviewStateService } from './solo-review-state.service';
 
 @Component({
   selector: 'app-host-live',
   standalone: true,
   imports: [
     CommonModule,
+    FormsModule,
     RouterLink,
     VideoReviewComponent,
     AppHeaderComponent,
@@ -45,47 +50,122 @@ import { SessionEndSummary, formatSessionElapsed } from './session-timer';
   template: `
     <div
       class="host-live-shell"
+      [class.is-history-review]="isHistoryReview"
       [class.is-stream-fill]="isLiveStreamShell() && !loading() && !errorMessage() && !sessionSummary()"
     >
       <app-header />
-      <p class="session-mode-label">{{
-        isTeamReview()
-          ? 'TEAM REVIEW'
-          : isStreamReview()
-            ? 'STREAM REVIEW'
-            : isSolo()
-              ? 'SOLO RECORDING'
-              : 'HOST LIVE'
-      }}</p>
+      <div class="session-top-header-row">
+        <div class="session-title-wrap">
+          <p class="session-mode-label">{{
+            isTeamReview()
+              ? 'TEAM REVIEW'
+              : isStreamReview()
+                ? 'STREAM REVIEW'
+                : isSolo()
+                  ? 'SOLO RECORDING'
+                  : 'HOST LIVE'
+          }}</p>
+          @if (timerActive()) {
+            <span class="session-timer" aria-live="polite">
+              Session · {{ formatElapsed(elapsedSec()) }}
+            </span>
+          }
+        </div>
 
-      @if (timerActive()) {
-        <p class="session-timer" aria-live="polite">
-          Session time · {{ formatElapsed(elapsedSec()) }}
-        </p>
+        @if (!loading() && !errorMessage() && !sessionSummary() && sessionId) {
+          <div class="session-action-group" role="group" aria-label="Session control actions">
+            <button
+              type="button"
+              class="session-hdr-btn btn-cancel"
+              (click)="isSolo() ? requestCancelSession() : null"
+              [disabled]="ending() || canceling() || !isSolo()"
+              [attr.title]="!isSolo() ? 'Cancel not supported for live multi-participant calls' : 'Cancel session & discard recording'"
+              aria-label="Cancel session"
+            >
+              <svg class="session-action-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            </button>
+            @if (isSolo() && session()?.review_state?.pauseUsed) {
+              <span class="session-pause-used" role="status">One-time pause used</span>
+            } @else {
+              <button
+                type="button"
+                class="session-hdr-btn btn-cancel"
+                [class.is-paused]="isSolo() && soloNarration.isPaused()"
+                (click)="isSolo() ? togglePauseSoloSession() : null"
+                [disabled]="ending() || canceling() || !isSolo()"
+                [attr.title]="!isSolo() ? 'Pause not supported for live multi-participant calls' : 'Pause this recorded session once'"
+                aria-label="Pause session"
+              >
+                <svg class="session-action-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M8 5v14M16 5v14" />
+                </svg>
+              </button>
+            }
+            <button
+              type="button"
+              class="session-hdr-btn btn-primary"
+              (click)="requestEndSession()"
+              [disabled]="ending() || canceling()"
+              title="Finish session and save for review"
+              aria-label="Finish session"
+            >
+              <svg class="session-action-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 12.5l4.5 4.5L19 7.5" />
+              </svg>
+            </button>
+          </div>
+        }
+      </div>
+
+      @if (isTeamReview() && !loading() && !errorMessage() && !sessionSummary()) {
+        <div class="team-review-header-row" aria-label="Team review actions">
+          <button type="button" class="btn-primary team-review-action" (click)="notifyTeam()" [disabled]="notifying() || notified()">
+            {{ notifying() ? 'Notifying…' : notified() ? 'Team Notified' : 'Notify the Team' }}
+          </button>
+          <div class="invite-link-wrap">
+            <button
+              type="button"
+              class="invite-link-btn team-review-action"
+              (click)="copyReviewLink()"
+              [attr.aria-label]="copied() ? 'Session link copied' : 'Copy invite link'"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                <path d="M10 13a5 5 0 0 0 7.54.54l1.92-1.92a5 5 0 0 0-7.07-7.07L10.5 6.5" stroke-linecap="round" />
+                <path d="M14 11a5 5 0 0 0-7.54-.54L4.54 12.38a5 5 0 0 0 7.07 7.07L13.5 17.5" stroke-linecap="round" />
+              </svg>
+              {{ copied() ? 'Link Copied' : 'Invite Link' }}
+            </button>
+          </div>
+          @if (historyActionError()) { <p class="voice-error">{{ historyActionError() }}</p> }
+        </div>
       }
 
-      @if ((isTeamReview() || isStreamReview() || isClassicLive()) && presentOthers().length > 0) {
+      @if (isTeamReview() && !loading() && !errorMessage() && !sessionSummary()) {
+        <div class="team-session-tools">
+          @if (presentOthers().length > 0) {
+            <app-session-presence-roster
+              [participants]="presentOthers()"
+              ariaLabel="Connected students"
+              [interactive]="true"
+              [mutedUserIds]="voice.forceMutedUserIds()"
+              [permissionsByUserId]="playerPermissions()"
+              (kickPlayer)="onKickPlayer($event)"
+              (mutePlayer)="onMutePlayer($event)"
+              (toggleCanDraw)="onToggleCanDraw($event)"
+              (toggleCanStream)="onToggleCanStream($event)"
+            />
+          }
+          @if (moderationError() && !kickConfirm()) {
+            <p class="voice-error">{{ moderationError() }}</p>
+          }
+        </div>
+      } @else if ((isStreamReview() || isClassicLive()) && presentOthers().length > 0) {
         <app-session-presence-roster
           [participants]="presentOthers()"
           ariaLabel="Connected students"
         />
-      }
-
-      @if (!loading() && !errorMessage() && !sessionSummary() && isTeamVodMode()) {
-        <div class="host-share-bar" aria-label="Share session link">
-          <label class="host-share-label" for="team-vod-share-link">Share Link</label>
-          <div class="share-row host-share-row">
-            <input
-              id="team-vod-share-link"
-              type="text"
-              [value]="playerReviewLink()"
-              readonly
-            />
-            <button type="button" class="btn-primary" (click)="copyReviewLink()">
-              {{ copied() ? 'Copied' : 'Copy' }}
-            </button>
-          </div>
-        </div>
       }
 
       @if (loading()) {
@@ -123,7 +203,14 @@ import { SessionEndSummary, formatSessionElapsed } from './session-timer';
           @if (endError()) {
             <p class="voice-error">{{ endError() }}</p>
           }
-          <button type="button" class="btn-primary" (click)="dismissSummary()">Dismiss</button>
+          <div class="confirm-actions">
+            @if (isSolo()) {
+              <button type="button" class="btn-end" (click)="openSoloSessionEditor()">Edit</button>
+              <button type="button" class="btn-primary" (click)="openShareLinkModal()">Share Link</button>
+            } @else {
+              <button type="button" class="btn-primary" (click)="dismissSummary()">Dismiss</button>
+            }
+          </div>
         </section>
       } @else if (showShareAfterFinish()) {
         <section class="state-panel hud-frame share-panel">
@@ -137,9 +224,14 @@ import { SessionEndSummary, formatSessionElapsed } from './session-timer';
               {{ copied() ? 'Copied' : 'Copy link' }}
             </button>
           </div>
-          <a routerLink="/host" class="btn-secondary">Back to Host</a>
+          <div class="confirm-actions">
+            @if (isSolo()) {
+              <button type="button" class="btn-end" (click)="openSoloSessionEditor()">Edit</button>
+            }
+            <a routerLink="/host" class="btn-secondary">Back to Host</a>
+          </div>
         </section>
-      } @else if (sessionId && (videoUrl || isLiveStreamShell())) {
+      } @else if (sessionId && (videoUrl || session()?.youtube_video_id || isLiveStreamShell())) {
         @if (!isSolo() && voice.enabled) {
           @if (voiceError()) {
             <p class="voice-error">Voice: {{ voiceError() }}</p>
@@ -179,23 +271,6 @@ import { SessionEndSummary, formatSessionElapsed } from './session-timer';
                   }}
                 }
               </span>
-              @if (voice.enabled) {
-                <button
-                  type="button"
-                  class="btn-secondary mic-toggle"
-                  (click)="toggleVoiceMic()"
-                  [disabled]="!voice.isJoined()"
-                  [attr.aria-pressed]="!voice.micMuted()"
-                >
-                  {{
-                    !voice.isJoined()
-                      ? 'Voice…'
-                      : voice.micMuted()
-                        ? 'Mic muted'
-                        : 'Mic live'
-                  }}
-                </button>
-              }
               @if (voice.enabled && voice.supportsScreenShare) {
                 <button
                   type="button"
@@ -218,49 +293,23 @@ import { SessionEndSummary, formatSessionElapsed } from './session-timer';
               <p class="voice-error">{{ shareErr }}</p>
             }
             <div class="feed-switcher" role="tablist" aria-label="Screen feed">
-              <button
-                type="button"
-                role="tab"
-                class="feed-tab"
-                [class.is-active]="streamSelectedFeed() === 'player'"
-                [disabled]="!streamPlayerActive()"
-                (click)="selectStreamFeed('player')"
-                [attr.aria-selected]="streamSelectedFeed() === 'player'"
-              >
-                Player's Screen
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="feed-tab"
-                [class.is-active]="streamSelectedFeed() === 'coach'"
-                [disabled]="!streamCoachActive()"
-                (click)="selectStreamFeed('coach')"
-                [attr.aria-selected]="streamSelectedFeed() === 'coach'"
-              >
-                Coach's Screen
-              </button>
+              @for (share of activeStreamers(); track share.userId) {
+                <button
+                  type="button"
+                  role="tab"
+                  class="feed-tab"
+                  [class.is-active]="streamSelectedFeed() === share.userId"
+                  (click)="selectStreamFeed(share.userId)"
+                  [attr.aria-selected]="streamSelectedFeed() === share.userId"
+                >
+                  {{ share.displayName }}
+                </button>
+              }
             </div>
           </div>
         }
-        @if (isTeamVodMode() && voice.enabled) {
-          <div class="stream-review-chrome">
-            <button
-              type="button"
-              class="btn-secondary mic-toggle"
-              (click)="toggleVoiceMic()"
-              [disabled]="!voice.isJoined()"
-              [attr.aria-pressed]="!voice.micMuted()"
-            >
-              {{
-                !voice.isJoined()
-                  ? 'Voice…'
-                  : voice.micMuted()
-                    ? 'Mic muted'
-                    : 'Mic live'
-              }}
-            </button>
-          </div>
+        @if (isLiveStreamShell() && nowWatchingLabel(); as watching) {
+          <p class="now-watching" aria-live="polite">{{ watching }}</p>
         }
         <section
           class="live-player-block"
@@ -268,6 +317,7 @@ import { SessionEndSummary, formatSessionElapsed } from './session-timer';
         >
           <app-video-review
             [videoUrl]="isLiveStreamShell() ? null : videoUrl"
+            [youtubeVideoId]="isLiveStreamShell() ? null : session()?.youtube_video_id ?? null"
             [mediaStream]="isLiveStreamShell() ? streamMainStream() : null"
             [liveStreamMode]="isLiveStreamShell() && !!streamMainStream()"
             [hideBuiltInScreenShare]="isLiveStreamShell()"
@@ -275,58 +325,40 @@ import { SessionEndSummary, formatSessionElapsed } from './session-timer';
             [externalSync]="isTeamVodMode() || isLiveStreamShell() || isClassicLive()"
             [coachId]="session()?.coach_id ?? null"
             [playerId]="session()?.player_id ?? null"
+            [disableExplanationRecording]="isSolo()"
+            [soloRecording]="isSolo()"
+            [sessionClock]="sessionElapsedSeconds"
+            [teamReview]="isTeamReview()"
+            [attributionPlayers]="presentOthers()"
           ></app-video-review>
         </section>
 
         <footer class="session-end-bar">
-          @if (!confirmEnd()) {
-            <button
-              type="button"
-              class="btn-end"
-              (click)="requestEndSession()"
-              [disabled]="ending()"
-            >
-              {{ isSolo() ? 'Finish Recording' : 'End Session' }}
-            </button>
-          } @else {
-            <div class="confirm-end hud-frame" role="alertdialog" aria-labelledby="end-confirm-title">
-              <p id="end-confirm-title" class="confirm-title">
-                {{
-                  isSolo()
-                    ? 'Finish this recording and open it for review?'
-                    : 'Are you sure you want to end this session?'
-                }}
+          @if (kickConfirm(); as target) {
+            <div class="confirm-end hud-frame" role="alertdialog" aria-labelledby="kick-confirm-title">
+              <p id="kick-confirm-title" class="confirm-title">
+                Remove {{ target.displayName }} from this session?
               </p>
               <p class="confirm-desc">
-                {{
-                  isSolo()
-                    ? 'The session moves to reviewing so the player can watch your explanations.'
-                    : 'Voice disconnects and the session moves to reviewing so the player can watch explanations later.'
-                }}
+                They'll be ejected from voice and won't be able to stay in this Team Review without rejoining.
               </p>
-              @if (endError()) {
-                <p class="voice-error">{{ endError() }}</p>
+              @if (moderationError()) {
+                <p class="voice-error">{{ moderationError() }}</p>
               }
               <div class="confirm-actions">
                 <button
                   type="button"
                   class="btn-end"
-                  (click)="confirmEndSession()"
-                  [disabled]="ending()"
+                  (click)="confirmKickPlayer()"
+                  [disabled]="kickBusy()"
                 >
-                  {{
-                    ending()
-                      ? 'Working…'
-                      : isSolo()
-                        ? 'Yes, finish recording'
-                        : 'Yes, end session'
-                  }}
+                  {{ kickBusy() ? 'Removing…' : 'Yes, remove' }}
                 </button>
                 <button
                   type="button"
                   class="btn-cancel"
-                  (click)="cancelEndSession()"
-                  [disabled]="ending()"
+                  (click)="cancelKickPlayer()"
+                  [disabled]="kickBusy()"
                 >
                   Cancel
                 </button>
@@ -334,6 +366,177 @@ import { SessionEndSummary, formatSessionElapsed } from './session-timer';
             </div>
           }
         </footer>
+      }
+
+      @if (showShareLinkModal()) {
+        <div class="modal-backdrop session-confirm-overlay" role="presentation" (click)="closeShareLinkModal()">
+          <section
+            class="session-confirm-dialog hud-frame share-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="share-link-title"
+            (click)="$event.stopPropagation()"
+          >
+            <p id="share-link-title" class="confirm-title">Share with your student</p>
+            <p class="confirm-desc">
+              Your review is ready. Share this link with your student so they can watch it and follow along with your explanations.
+            </p>
+            <div class="share-row">
+              <input type="text" [value]="playerReviewLink()" readonly aria-label="Review link" />
+              <button type="button" class="btn-primary" (click)="copyReviewLink()">
+                {{ copied() ? 'Copied' : 'Copy link' }}
+              </button>
+            </div>
+            <div class="confirm-actions">
+              <button type="button" class="btn-end" (click)="closeShareLinkModal()">Close</button>
+              <button type="button" class="btn-primary" (click)="dismissSummary(true)">Dismiss</button>
+            </div>
+          </section>
+        </div>
+      }
+
+      <!-- Pause Session confirmation modal -->
+      @if (confirmPause()) {
+        <div class="modal-backdrop session-confirm-overlay" role="presentation" (click)="cancelPauseSoloSession()">
+          <div
+            class="session-confirm-dialog hud-frame"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="pause-confirm-title"
+            (click)="$event.stopPropagation()"
+          >
+            <p id="pause-confirm-title" class="confirm-title">
+              {{ pauseCommitted() ? 'Session paused' : 'Pause this recorded session?' }}
+            </p>
+            @if (pauseCommitted()) {
+              <p class="confirm-desc">
+                This session is paused for 24 hours. Its one-time pause has been used.
+              </p>
+              <div class="confirm-actions">
+                <button type="button" class="btn-end" routerLink="/workspace/sessions">
+                  Go to Sessions
+                </button>
+              </div>
+            } @else {
+              <p class="confirm-desc">
+                You can only pause this recorded session once. After you resume it, you will not be able to pause it again.
+              </p>
+              @if (pauseError()) {
+                <p class="voice-error">{{ pauseError() }}</p>
+              }
+              <div class="confirm-actions">
+                <button
+                  type="button"
+                  class="btn-end"
+                  (click)="confirmPauseSoloSession()"
+                  [disabled]="pauseSaving()"
+                >
+                  {{ pauseSaving() ? 'Pausing…' : 'Confirm pause' }}
+                </button>
+                <button
+                  type="button"
+                  class="btn-cancel"
+                  (click)="cancelPauseSoloSession()"
+                  [disabled]="pauseSaving()"
+                >
+                  Cancel
+                </button>
+              </div>
+            }
+          </div>
+        </div>
+      }
+
+      <!-- Cancel Session confirmation modal -->
+      @if (confirmCancel()) {
+        <div class="modal-backdrop session-confirm-overlay" role="presentation" (click)="cancelConfirmCancel()">
+          <div
+            class="session-confirm-dialog hud-frame"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="cancel-confirm-title"
+            (click)="$event.stopPropagation()"
+          >
+            <p id="cancel-confirm-title" class="confirm-title">Cancel this session and delete everything?</p>
+            <p class="confirm-desc">This permanently deletes the recording and can't be undone.</p>
+            @if (endError()) {
+              <p class="voice-error">{{ endError() }}</p>
+            }
+            <div class="confirm-actions">
+              <button
+                type="button"
+                class="btn-end"
+                (click)="confirmCancelSession()"
+                [disabled]="canceling()"
+              >
+                {{ canceling() ? 'Canceling…' : 'Yes, cancel session' }}
+              </button>
+              <button
+                type="button"
+                class="btn-cancel"
+                (click)="cancelConfirmCancel()"
+                [disabled]="canceling()"
+              >
+                Go back
+              </button>
+            </div>
+          </div>
+        </div>
+      }
+
+      <!-- Finish Session confirmation modal -->
+      @if (confirmEnd()) {
+        <div class="modal-backdrop session-confirm-overlay" role="presentation" (click)="cancelEndSession()">
+          <div
+            class="session-confirm-dialog hud-frame"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="end-confirm-title"
+            (click)="$event.stopPropagation()"
+          >
+            <p id="end-confirm-title" class="confirm-title">
+              {{
+                isSolo()
+                  ? 'Finish this recording and open it for review?'
+                  : 'Are you sure you want to end this session?'
+              }}
+            </p>
+            <p class="confirm-desc">
+              {{
+                isSolo()
+                  ? 'The session moves to reviewing so the player can watch your explanations.'
+                  : 'Voice disconnects and the session moves to reviewing so the player can watch explanations later.'
+              }}
+            </p>
+            @if (endError()) {
+              <p class="voice-error">{{ endError() }}</p>
+            }
+            <div class="confirm-actions">
+              <button
+                type="button"
+                class="btn-end"
+                (click)="confirmEndSession()"
+                [disabled]="ending()"
+              >
+                {{
+                  ending()
+                    ? 'Working…'
+                    : isSolo()
+                      ? 'Yes, finish recording'
+                      : 'Yes, end session'
+                }}
+              </button>
+              <button
+                type="button"
+                class="btn-cancel"
+                (click)="cancelEndSession()"
+                [disabled]="ending()"
+              >
+                Go back
+              </button>
+            </div>
+          </div>
+        </div>
       }
     </div>
   `,
@@ -351,23 +554,67 @@ export class HostLiveComponent implements OnInit, OnDestroy {
   private readonly streamFeed = inject(StreamReviewFeedService);
   private readonly sanitizer = inject(DomSanitizer);
   private readonly cdr = inject(ChangeDetectorRef);
+  protected readonly soloNarration = inject(SoloNarrationService);
+  private readonly soloReview = inject(SoloReviewStateService);
   private readonly auth = inject(AuthService);
   readonly voice = inject(VoiceSessionService);
 
   readonly sessionId = this.route.snapshot.paramMap.get('sessionId');
+  readonly isHistoryReview = this.route.snapshot.queryParamMap.get('history') === '1';
   readonly loading = signal(true);
   readonly errorMessage = signal<string | null>(null);
+  readonly soloNarrationVideoUrl = computed(() => {
+    const url = this.session()?.narration_video_url ?? this.session()?.video_url;
+    if (!url) return null;
+    return this.sanitizer.bypassSecurityTrustResourceUrl(url);
+  });
   readonly voiceError = signal<string | null>(null);
+  readonly confirmPause = signal(false);
+  readonly pauseSaving = signal(false);
+  readonly pauseCommitted = signal(false);
+  readonly pauseError = signal<string | null>(null);
   readonly confirmEnd = signal(false);
+  readonly confirmCancel = signal(false);
   readonly ending = signal(false);
+  readonly canceling = signal(false);
   readonly endError = signal<string | null>(null);
   readonly session = signal<ReviewSession | null>(null);
   readonly showShareAfterFinish = signal(false);
+  readonly showShareLinkModal = signal(false);
   readonly copied = signal(false);
+  readonly notifying = signal(false);
+  readonly notified = signal(false);
+  readonly historyActionError = signal<string | null>(null);
   readonly otherPartyOnline = signal(false);
+  readonly playerPermissions = signal<
+    Record<string, { canStream: boolean; canDraw: boolean }>
+  >({});
+  readonly kickConfirm = signal<PresentParticipant | null>(null);
+  readonly kickBusy = signal(false);
+  readonly moderationError = signal<string | null>(null);
   readonly elapsedSec = signal(0);
+  /** Live Session-timer seconds. Frozen while Pause Session is active. */
+  readonly sessionElapsedSeconds = (): number => {
+    const startedAt = this.timerStartedAt;
+    if (startedAt == null) return this.elapsedSec();
+    return Math.max(0, (Date.now() - startedAt) / 1000);
+  };
   readonly timerActive = signal(false);
   readonly sessionSummary = signal<SessionEndSummary | null>(null);
+  readonly editDraft = signal<NonNullable<ReviewSession['edit_draft']>>({
+    skip_ranges: [],
+    text_overlays: [],
+    photo_overlays: [],
+  });
+  readonly editUndoStack = signal<NonNullable<ReviewSession['edit_draft']>[]>([]);
+  readonly editRedoStack = signal<NonNullable<ReviewSession['edit_draft']>[]>([]);
+  readonly showEditor = signal(false);
+  readonly confirmSaveEdits = signal(false);
+  readonly editBusy = signal(false);
+  readonly editError = signal<string | null>(null);
+  readonly editorPlaying = signal(false);
+  readonly editorCurrentTimeMs = signal(0);
+  readonly editorDurationMs = signal(0);
   /** Full presence roster (coach + players); UI shows others only. */
   readonly presentRoster = signal<PresentParticipant[]>([]);
   videoUrl: SafeResourceUrl | null = null;
@@ -408,12 +655,12 @@ export class HostLiveComponent implements OnInit, OnDestroy {
 
   /** Team Path B — live screen share, no VOD (same shell as Stream Review). */
   readonly isTeamStreamMode = computed(
-    () => this.isTeamReview() && !this.session()?.video_url
+    () => this.isTeamReview() && !this.session()?.video_url && !this.session()?.youtube_video_id
   );
 
   /** Team Path A — uploaded VOD with multi-player sync. */
   readonly isTeamVodMode = computed(
-    () => this.isTeamReview() && !!this.session()?.video_url
+    () => this.isTeamReview() && (!!this.session()?.video_url || !!this.session()?.youtube_video_id)
   );
 
   /**
@@ -425,40 +672,61 @@ export class HostLiveComponent implements OnInit, OnDestroy {
   );
 
   readonly streamSelectedFeed = this.streamFeed.selectedFeed;
-  readonly streamCoachActive = computed(() => this.voice.isRoleSharing('coach'));
-  readonly streamPlayerActive = computed(() => this.voice.isRoleSharing('player'));
+  readonly activeStreamers = computed(() => this.voice.activeScreenShares());
   readonly streamMainStream = computed(() => {
     if (!this.isLiveStreamShell()) return null;
     const selected = this.streamSelectedFeed();
     if (!selected) return null;
-    return this.voice.screenStreamForRole(selected);
+    return this.voice.screenStreamForUser(selected);
+  });
+  readonly nowWatchingLabel = computed(() => {
+    if (!this.isLiveStreamShell()) return null;
+    const selected = this.streamSelectedFeed();
+    if (!selected) return null;
+    const share = this.activeStreamers().find((s) => s.userId === selected);
+    if (!share) return null;
+    const connected = this.presentRoster().length;
+    const presenterPresent = this.presentRoster().some((p) => p.userId === selected);
+    const viewers = Math.max(0, connected - (presenterPresent ? 1 : 0));
+    return `Now Watching: ${share.displayName}'s Stream · ${viewers} watching`;
   });
 
-  private prevStreamCoachActive = false;
-  private prevStreamPlayerActive = false;
+  private prevActiveShareIds = new Set<string>();
 
-  /** Auto-select / clear main feed when either side starts or stops sharing. */
+  /** Auto-select / clear main feed when sharers start or stop. */
   private readonly watchStreamFeedLifecycle = effect(() => {
     if (!this.isLiveStreamShell()) return;
-    const coachActive = this.streamCoachActive();
-    const playerActive = this.streamPlayerActive();
+    const shares = this.activeStreamers();
+    const ids = new Set(shares.map((s) => s.userId));
 
     untracked(() => {
-      if (coachActive && !this.prevStreamCoachActive) {
-        this.streamFeed.onShareStarted('coach', this.sessionSync);
-      } else if (!coachActive && this.prevStreamCoachActive) {
-        this.streamFeed.onShareStopped('coach', playerActive, this.sessionSync);
+      for (const id of ids) {
+        if (!this.prevActiveShareIds.has(id)) {
+          this.streamFeed.onShareStarted(id, this.sessionSync);
+        }
       }
-
-      if (playerActive && !this.prevStreamPlayerActive) {
-        this.streamFeed.onShareStarted('player', this.sessionSync);
-      } else if (!playerActive && this.prevStreamPlayerActive) {
-        this.streamFeed.onShareStopped('player', coachActive, this.sessionSync);
+      for (const id of this.prevActiveShareIds) {
+        if (!ids.has(id)) {
+          this.streamFeed.onShareStopped(id, [...ids], this.sessionSync);
+        }
       }
-
-      this.prevStreamCoachActive = coachActive;
-      this.prevStreamPlayerActive = playerActive;
+      this.prevActiveShareIds = ids;
       this.cdr.markForCheck();
+    });
+  });
+
+  /** Keep Daily screenVideo send permission aligned with DB can_stream flags. */
+  private readonly syncDailyScreenPermissions = effect(() => {
+    if (!this.isTeamReview() || !this.voice.isJoined()) return;
+    const perms = this.playerPermissions();
+    const players = this.presentOthers();
+    untracked(() => {
+      for (const player of players) {
+        this.voice.setRemoteScreenSendAllowed(
+          player.userId,
+          !!perms[player.userId]?.canStream
+        );
+      }
     });
   });
 
@@ -480,7 +748,12 @@ export class HostLiveComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    if (this.isSolo() && this.sessionId && !this.ending()) {
+      this.soloReview.noteDuration(this.sessionId, this.sessionElapsedSeconds());
+      void this.soloReview.flush();
+    }
     this.stopSessionTimer();
+    if (this.isSolo() && !this.ending()) this.soloNarration.stopWithoutUpload();
     this.streamFeed.reset();
     void this.sessionSync.leave();
     if (!this.voiceLeftExplicitly && !this.isSolo()) {
@@ -490,8 +763,7 @@ export class HostLiveComponent implements OnInit, OnDestroy {
 
   selectStreamFeed(feed: StreamFeedId): void {
     if (!this.isLiveStreamShell()) return;
-    if (feed === 'coach' && !this.streamCoachActive()) return;
-    if (feed === 'player' && !this.streamPlayerActive()) return;
+    if (!this.voice.isUserSharing(feed)) return;
     this.streamFeed.chooseFeed(feed, this.sessionSync);
     this.cdr.markForCheck();
   }
@@ -523,6 +795,7 @@ export class HostLiveComponent implements OnInit, OnDestroy {
   }
 
   requestEndSession(): void {
+    this.videoReview?.stopSoloScreenSharing();
     this.endError.set(null);
     this.confirmEnd.set(true);
     this.cdr.markForCheck();
@@ -542,6 +815,10 @@ export class HostLiveComponent implements OnInit, OnDestroy {
 
     try {
       const summary = await this.buildSessionSummary(this.sessionId);
+      if (this.isSolo()) {
+        await this.videoReview?.finalizeSoloNarration(this.sessionId);
+        await this.soloReview.finish(this.sessionId, summary.durationSec);
+      }
       await this.sessions.saveCoachingDuration(this.sessionId, summary.durationSec);
       const updated = await this.sessions.updateStatus(this.sessionId, 'reviewing');
       this.session.set(updated);
@@ -575,15 +852,335 @@ export class HostLiveComponent implements OnInit, OnDestroy {
     }
   }
 
-  async dismissSummary(): Promise<void> {
+  openShareLinkModal(): void {
+    this.showShareLinkModal.set(true);
+    this.cdr.markForCheck();
+  }
+
+  closeShareLinkModal(): void {
+    this.showShareLinkModal.set(false);
+    this.cdr.markForCheck();
+  }
+
+  async dismissSummary(navigateToWorkspace = false): Promise<void> {
     this.sessionSummary.set(null);
+    this.showShareLinkModal.set(false);
     if (this.pendingShareAfterSummary) {
       this.pendingShareAfterSummary = false;
+      if (navigateToWorkspace) {
+        await this.router.navigate(['/workspace/sessions']);
+        return;
+      }
       this.showShareAfterFinish.set(true);
       this.cdr.markForCheck();
       return;
     }
-    await this.router.navigate(['/host']);
+    await this.router.navigate(navigateToWorkspace ? ['/workspace/sessions'] : ['/host']);
+  }
+
+  requestCancelSession(): void {
+    if (!this.isSolo() || this.ending() || this.canceling()) return;
+    this.videoReview?.stopSoloScreenSharing();
+    this.endError.set(null);
+    this.confirmCancel.set(true);
+    this.cdr.markForCheck();
+  }
+
+  private normalizeEditDraft(
+    draft: ReviewSession['edit_draft'] | null | undefined
+  ): NonNullable<ReviewSession['edit_draft']> {
+    return {
+      skip_ranges: draft?.skip_ranges ?? [],
+      text_overlays: draft?.text_overlays ?? [],
+      photo_overlays: draft?.photo_overlays ?? [],
+    };
+  }
+
+  openSoloSessionEditor(): void {
+    if (!this.isSolo() || !this.sessionId) return;
+    void this.router.navigate(['/session', this.sessionId, 'editor']);
+  }
+
+  closeSoloSessionEditor(): void {
+    this.showEditor.set(false);
+    this.confirmSaveEdits.set(false);
+    this.editError.set(null);
+    this.cdr.markForCheck();
+  }
+
+  private pushEditDraftHistory(): void {
+    const current = this.editDraft();
+    const snapshot = JSON.parse(JSON.stringify(current)) as NonNullable<ReviewSession['edit_draft']>;
+    const stack = this.editUndoStack();
+    if (stack.length > 0 && JSON.stringify(stack[stack.length - 1]) === JSON.stringify(snapshot)) return;
+    this.editUndoStack.set([...stack, snapshot]);
+    this.editRedoStack.set([]);
+  }
+
+  canUndoEdit(): boolean {
+    return this.editUndoStack().length > 0;
+  }
+
+  canRedoEdit(): boolean {
+    return this.editRedoStack().length > 0;
+  }
+
+  undoEditDraft(): void {
+    const history = this.editUndoStack();
+    if (history.length === 0) return;
+    const previous = history[history.length - 1];
+    this.editRedoStack.set([
+      ...this.editRedoStack(),
+      JSON.parse(JSON.stringify(this.editDraft())) as NonNullable<ReviewSession['edit_draft']>,
+    ]);
+    this.editDraft.set(JSON.parse(JSON.stringify(previous)) as NonNullable<ReviewSession['edit_draft']>);
+    this.editUndoStack.set(history.slice(0, -1));
+    this.cdr.markForCheck();
+  }
+
+  redoEditDraft(): void {
+    const future = this.editRedoStack();
+    if (future.length === 0) return;
+    const next = future[future.length - 1];
+    this.editUndoStack.set([
+      ...this.editUndoStack(),
+      JSON.parse(JSON.stringify(this.editDraft())) as NonNullable<ReviewSession['edit_draft']>,
+    ]);
+    this.editDraft.set(JSON.parse(JSON.stringify(next)) as NonNullable<ReviewSession['edit_draft']>);
+    this.editRedoStack.set(future.slice(0, -1));
+    this.cdr.markForCheck();
+  }
+
+  toggleEditorPlayPause(): void {
+    const video = this.videoReview?.getVideoElement();
+    if (!video) return;
+    if (video.paused) {
+      void video.play();
+      this.editorPlaying.set(true);
+    } else {
+      video.pause();
+      this.editorPlaying.set(false);
+    }
+    this.editorCurrentTimeMs.set(Math.round((video.currentTime ?? 0) * 1000));
+    this.editorDurationMs.set(Math.round((video.duration || 0) * 1000));
+    this.cdr.markForCheck();
+  }
+
+  requestSaveSessionEdits(): void {
+    if (!this.isSolo() || !this.sessionId) return;
+    this.confirmSaveEdits.set(true);
+    this.editError.set(null);
+    this.cdr.markForCheck();
+  }
+
+  cancelSaveEdits(): void {
+    this.confirmSaveEdits.set(false);
+    this.editError.set(null);
+    this.cdr.markForCheck();
+  }
+
+  async confirmSaveSessionEdits(): Promise<void> {
+    if (!this.sessionId || this.editBusy()) return;
+    this.editBusy.set(true);
+    this.editError.set(null);
+    try {
+      await this.sessions.publishSessionEdits(this.sessionId, this.editDraft());
+      const session = await this.sessions.getSession(this.sessionId);
+      this.session.set(session);
+      this.showEditor.set(false);
+      this.confirmSaveEdits.set(false);
+    } catch (err) {
+      console.error('[host-live] save session edits failed', err);
+      this.editError.set(errorMessage(err, 'Failed to save edits.'));
+    } finally {
+      this.editBusy.set(false);
+      this.cdr.markForCheck();
+    }
+  }
+
+  markCurrentSkipRange(): void {
+    const currentMs = this.editorCurrentTimeMs() || Math.round((this.videoReview?.getVideoElement()?.currentTime ?? 0) * 1000);
+    const draft = this.editDraft();
+    const nextRange: [number, number] = [Math.max(0, currentMs), Math.max(Math.max(0, currentMs) + 3000, currentMs + 1000)];
+    this.pushEditDraftHistory();
+    this.editDraft.set({ ...draft, skip_ranges: [...draft.skip_ranges, nextRange] });
+    this.cdr.markForCheck();
+  }
+
+  removeSkipRange(index: number): void {
+    const draft = this.editDraft();
+    this.pushEditDraftHistory();
+    this.editDraft.set({ ...draft, skip_ranges: draft.skip_ranges.filter((_, i) => i !== index) });
+    this.cdr.markForCheck();
+  }
+
+  addTextOverlay(): void {
+    const base = this.editDraft();
+    const currentMs = this.editorCurrentTimeMs() || Math.round((this.videoReview?.getVideoElement()?.currentTime ?? 0) * 1000);
+    this.pushEditDraftHistory();
+    this.editDraft.set({
+      ...base,
+      text_overlays: [
+        ...base.text_overlays,
+        {
+          id: `overlay-${crypto.randomUUID ? crypto.randomUUID() : Date.now()}-${Math.random()}`,
+          text: 'New text',
+          start_ms: currentMs,
+          end_ms: Math.max(currentMs + 3000, currentMs + 1000),
+          x_pct: 50,
+          y_pct: 50,
+        },
+      ],
+    });
+    this.cdr.markForCheck();
+  }
+
+  deleteTextOverlay(id: string): void {
+    const draft = this.editDraft();
+    this.pushEditDraftHistory();
+    this.editDraft.set({ ...draft, text_overlays: draft.text_overlays.filter((overlay) => overlay.id !== id) });
+    this.cdr.markForCheck();
+  }
+
+  currentSessionMarkers(): Array<{ id: string; timestamp: number; text: string; category: string }> {
+    const session = this.session() as any;
+    const notes = Array.isArray(session?.notes) ? session.notes : [];
+    const explanations = Array.isArray(session?.explanations) ? session.explanations : [];
+    return [...notes, ...explanations].map((item: any) => ({
+      id: item.id,
+      timestamp: typeof item.video_timestamp === 'number' ? item.video_timestamp : item.timestamp,
+      text: item.text ?? item.title ?? 'Marker',
+      category: item.category ?? 'marker',
+    })) as Array<{ id: string; timestamp: number; text: string; category: string }>;
+  }
+
+  seekEditorToMarker(timestamp: number): void {
+    const video = this.videoReview?.getVideoElement();
+    if (video) {
+      video.currentTime = Math.max(0, timestamp / 1000);
+      this.editorCurrentTimeMs.set(Math.round(timestamp));
+      this.editorPlaying.set(false);
+      this.cdr.markForCheck();
+    }
+  }
+
+  deleteEditorMarker(id: string): void {
+    if (!this.sessionId) return;
+    const session = this.session() as any;
+    const notes = Array.isArray(session?.notes) ? session.notes : [];
+    const explanationRows = Array.isArray(session?.explanations) ? session.explanations : [];
+    const matchedNote = notes.find((item: any) => item.id === id);
+    if (matchedNote) {
+      this.sessionNotes.deleteNote(id).catch(() => undefined);
+      this.session.update((current) => {
+        if (!current) return current;
+        const currentSession = current as any;
+        const nextNotes = Array.isArray(currentSession.notes) ? currentSession.notes.filter((n: any) => n.id !== id) : [];
+        return { ...currentSession, notes: nextNotes } as ReviewSession;
+      });
+      return;
+    }
+    const matchedExp = explanationRows.find((item: any) => item.id === id);
+    if (matchedExp) {
+      this.session.update((current) => {
+        if (!current) return current;
+        const currentSession = current as any;
+        const nextExplanations = Array.isArray(currentSession.explanations)
+          ? currentSession.explanations.filter((exp: any) => exp.id !== id)
+          : [];
+        return { ...currentSession, explanations: nextExplanations } as ReviewSession;
+      });
+    }
+    this.cdr.markForCheck();
+  }
+
+  formatEditableTime(totalMs: number): string {
+    const totalSeconds = Math.max(0, Math.floor(totalMs / 1000));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes}:${seconds.toString().padStart(2, '0')}`;
+  }
+
+  cancelConfirmCancel(): void {
+    if (this.canceling()) return;
+    this.confirmCancel.set(false);
+    this.endError.set(null);
+    this.cdr.markForCheck();
+  }
+
+  async confirmCancelSession(): Promise<void> {
+    if (!this.sessionId || this.canceling() || this.ending()) return;
+    this.canceling.set(true);
+    this.endError.set(null);
+    try {
+      await this.soloNarration.cancelSession(this.sessionId);
+      void this.router.navigate(['/host']);
+    } catch (err) {
+      console.error('[host-live] cancel session error', err);
+      this.endError.set(errorMessage(err, 'Failed to cancel session'));
+      this.canceling.set(false);
+      this.cdr.markForCheck();
+    }
+  }
+
+  togglePauseSoloSession(): void {
+    if (
+      !this.isSolo() ||
+      this.ending() ||
+      this.canceling() ||
+      this.session()?.review_state?.pauseUsed
+    ) return;
+    this.pauseError.set(null);
+    this.pauseCommitted.set(false);
+    this.confirmPause.set(true);
+    this.cdr.markForCheck();
+  }
+
+  cancelPauseSoloSession(): void {
+    if (this.pauseSaving() || this.pauseCommitted()) return;
+    this.confirmPause.set(false);
+    this.pauseError.set(null);
+    this.cdr.markForCheck();
+  }
+
+  async confirmPauseSoloSession(): Promise<void> {
+    if (
+      !this.sessionId ||
+      !this.isSolo() ||
+      this.pauseSaving() ||
+      this.session()?.review_state?.pauseUsed
+    ) return;
+    this.pauseSaving.set(true);
+    this.pauseError.set(null);
+    this.pauseSessionTimer();
+    this.persistSoloDuration();
+    const video = this.videoReview?.getVideoElement();
+    const savedPlayback = this.soloReview.snapshot();
+    const wasPlaying = savedPlayback?.playing ?? false;
+    try {
+      if (video && !video.paused) video.pause();
+      this.soloReview.noteTransport(
+        this.sessionId,
+        {
+          currentTime: video?.currentTime ?? savedPlayback?.currentTime ?? 0,
+          playing: wasPlaying,
+          playbackRate: savedPlayback?.playbackRate ?? 1,
+        },
+        { prompt: true }
+      );
+      const state = await this.soloReview.pauseOnce(this.sessionId);
+      this.session.update((session) => session ? { ...session, review_state: state } : session);
+      this.soloNarration.pause();
+      this.pauseCommitted.set(true);
+    } catch (err) {
+      console.error('[host-live] one-time session pause failed', err);
+      this.pauseError.set(errorMessage(err, 'Could not pause this session.'));
+      if (wasPlaying && video?.paused) void video.play().catch(() => undefined);
+      this.resumeSessionTimer();
+    } finally {
+      this.pauseSaving.set(false);
+      this.cdr.markForCheck();
+    }
   }
 
   private async buildSessionSummary(sessionId: string): Promise<SessionEndSummary> {
@@ -613,12 +1210,40 @@ export class HostLiveComponent implements OnInit, OnDestroy {
 
   private ensureSessionTimer(): void {
     if (this.timerStartedAt != null) return;
-    this.timerStartedAt = Date.now();
-    this.elapsedSec.set(0);
+    this.timerStartedAt = Date.now() - this.elapsedSec() * 1000;
     this.timerActive.set(true);
     this.timerInterval = setInterval(() => {
       if (this.timerStartedAt == null) return;
       this.elapsedSec.set(Math.floor((Date.now() - this.timerStartedAt) / 1000));
+      this.persistSoloDuration();
+      this.cdr.markForCheck();
+    }, 1000);
+    this.cdr.markForCheck();
+  }
+
+  private persistSoloDuration(): void {
+    if (!this.isSolo() || !this.sessionId) return;
+    this.soloReview.noteDuration(this.sessionId, this.sessionElapsedSeconds());
+  }
+
+  private pauseSessionTimer(): void {
+    if (this.timerInterval == null || this.timerStartedAt == null) return;
+    clearInterval(this.timerInterval);
+    this.timerInterval = null;
+    this.elapsedSec.set(Math.floor((Date.now() - this.timerStartedAt) / 1000));
+    this.timerStartedAt = null;
+    this.timerActive.set(false);
+    this.cdr.markForCheck();
+  }
+
+  private resumeSessionTimer(): void {
+    if (this.timerStartedAt != null || this.timerInterval != null) return;
+    this.timerStartedAt = Date.now() - this.elapsedSec() * 1000;
+    this.timerActive.set(true);
+    this.timerInterval = setInterval(() => {
+      if (this.timerStartedAt == null) return;
+      this.elapsedSec.set(Math.floor((Date.now() - this.timerStartedAt) / 1000));
+      this.persistSoloDuration();
       this.cdr.markForCheck();
     }, 1000);
     this.cdr.markForCheck();
@@ -629,6 +1254,7 @@ export class HostLiveComponent implements OnInit, OnDestroy {
       clearInterval(this.timerInterval);
       this.timerInterval = null;
     }
+    this.timerStartedAt = null;
     this.timerActive.set(false);
   }
 
@@ -648,6 +1274,138 @@ export class HostLiveComponent implements OnInit, OnDestroy {
     }
   }
 
+  onKickPlayer(player: PresentParticipant): void {
+    this.moderationError.set(null);
+    this.kickConfirm.set(player);
+    this.cdr.markForCheck();
+  }
+
+  cancelKickPlayer(): void {
+    this.kickConfirm.set(null);
+    this.moderationError.set(null);
+    this.cdr.markForCheck();
+  }
+
+  async confirmKickPlayer(): Promise<void> {
+    const player = this.kickConfirm();
+    if (!player || !this.sessionId || this.kickBusy()) return;
+    this.kickBusy.set(true);
+    this.moderationError.set(null);
+    try {
+      try {
+        this.voice.ejectRemoteParticipant(player.userId);
+      } catch (err) {
+        console.warn('[host-live] daily eject failed (continuing DB remove)', err);
+      }
+      await this.sessions.removeTeamReviewParticipant(this.sessionId, player.userId);
+      this.sessionSync.broadcast({
+        type: 'participant_kicked',
+        playerId: player.userId,
+      });
+      this.playerPermissions.update((prev) => {
+        const next = { ...prev };
+        delete next[player.userId];
+        return next;
+      });
+      this.kickConfirm.set(null);
+    } catch (err) {
+      console.error('[host-live] kick failed', err);
+      this.moderationError.set(
+        err instanceof Error ? err.message : 'Could not remove player.'
+      );
+    } finally {
+      this.kickBusy.set(false);
+      this.cdr.markForCheck();
+    }
+  }
+
+  onMutePlayer(player: PresentParticipant): void {
+    this.moderationError.set(null);
+    try {
+      this.voice.forceMuteRemoteParticipant(player.userId);
+    } catch (err) {
+      console.error('[host-live] mute failed', err);
+      this.moderationError.set(
+        err instanceof Error ? err.message : 'Could not mute player.'
+      );
+    }
+    this.cdr.markForCheck();
+  }
+
+  async onToggleCanDraw(player: PresentParticipant): Promise<void> {
+    await this.togglePermission(player, 'canDraw');
+  }
+
+  async onToggleCanStream(player: PresentParticipant): Promise<void> {
+    await this.togglePermission(player, 'canStream');
+  }
+
+  private async togglePermission(
+    player: PresentParticipant,
+    field: 'canDraw' | 'canStream'
+  ): Promise<void> {
+    if (!this.sessionId) return;
+    const current = this.playerPermissions()[player.userId] ?? {
+      canStream: false,
+      canDraw: false,
+    };
+    const nextVal = !current[field];
+    const optimistic = {
+      ...current,
+      [field]: nextVal,
+    };
+    this.playerPermissions.update((prev) => ({
+      ...prev,
+      [player.userId]: optimistic,
+    }));
+    if (field === 'canStream') {
+      this.voice.setRemoteScreenSendAllowed(player.userId, nextVal);
+    }
+    this.cdr.markForCheck();
+    try {
+      const saved = await this.sessions.updateTeamReviewPermissions(
+        this.sessionId,
+        player.userId,
+        field === 'canDraw' ? { canDraw: nextVal } : { canStream: nextVal }
+      );
+      this.playerPermissions.update((prev) => ({
+        ...prev,
+        [player.userId]: saved,
+      }));
+      if (field === 'canStream') {
+        this.voice.setRemoteScreenSendAllowed(player.userId, saved.canStream);
+      }
+      this.sessionSync.broadcast({
+        type: 'participant_permissions',
+        playerId: player.userId,
+        canStream: saved.canStream,
+        canDraw: saved.canDraw,
+      });
+    } catch (err) {
+      console.error('[host-live] permission toggle failed', err);
+      this.playerPermissions.update((prev) => ({
+        ...prev,
+        [player.userId]: current,
+      }));
+      this.moderationError.set(
+        err instanceof Error ? err.message : 'Could not update permissions.'
+      );
+    }
+    this.cdr.markForCheck();
+  }
+
+  private async refreshPlayerPermissions(): Promise<void> {
+    if (!this.sessionId || !this.isTeamReview()) return;
+    try {
+      this.playerPermissions.set(
+        await this.sessions.listTeamReviewPermissions(this.sessionId)
+      );
+      this.cdr.markForCheck();
+    } catch (err) {
+      console.warn('[host-live] load participant permissions failed', err);
+    }
+  }
+
   private async loadSession(sessionId: string): Promise<void> {
     this.loading.set(true);
     this.errorMessage.set(null);
@@ -658,7 +1416,17 @@ export class HostLiveComponent implements OnInit, OnDestroy {
         return;
       }
       this.session.set(session);
-      if (session.status === 'completed' || session.status === 'reviewing') {
+      const historicalReview = this.route.snapshot.queryParamMap.get('history') === '1';
+      const hasAttachedVideo = !!session.video_url || !!session.youtube_video_id;
+      if (
+        session.session_type === 'solo_recording' &&
+        session.review_state?.pauseUsed &&
+        session.review_state.sessionPaused
+      ) {
+        this.errorMessage.set('This Record session is paused. Open it from Continue Sessions.');
+        return;
+      }
+      if ((session.status === 'completed' || session.status === 'reviewing') && !(historicalReview && hasAttachedVideo)) {
         this.errorMessage.set('This session has already ended.');
         return;
       }
@@ -674,26 +1442,33 @@ export class HostLiveComponent implements OnInit, OnDestroy {
       }
 
       if (session.session_type === 'team_review') {
-        if (!session.video_url) {
+        if (!session.video_url && !session.youtube_video_id) {
           // Stream option — same VideoReview + dual-share shell as stream_review.
           void this.joinStreamPresence(sessionId);
           void this.joinVoice(sessionId);
           return;
         }
         // Path A: VOD + host-owned channel (externalSync) for multi-player presence.
-        this.videoUrl = this.sanitizer.bypassSecurityTrustResourceUrl(session.video_url);
+        if (session.video_url) {
+          this.videoUrl = this.sanitizer.bypassSecurityTrustResourceUrl(session.video_url);
+        }
         void this.joinStreamPresence(sessionId);
         void this.joinVoice(sessionId);
         return;
       }
 
-      if (!session.video_url) {
+      if (!session.video_url && !session.youtube_video_id) {
         this.errorMessage.set('This session does not have an uploaded video yet.');
         return;
       }
-      this.videoUrl = this.sanitizer.bypassSecurityTrustResourceUrl(session.video_url);
+      if (session.video_url) {
+        this.videoUrl = this.sanitizer.bypassSecurityTrustResourceUrl(session.video_url);
+      }
       if (session.session_type === 'solo_recording') {
+        this.editDraft.set(session.edit_draft ?? session.edit_published ?? { skip_ranges: [], text_overlays: [], photo_overlays: [] });
         // Solo has no Daily mic — start the clock when the recording room opens.
+        this.soloReview.begin(session);
+        this.elapsedSec.set(Math.max(0, Math.floor(session.review_state?.durationSeconds ?? 0)));
         this.ensureSessionTimer();
       } else {
         // Classic live: presence roster + voice (same channel pattern as stream/team).
@@ -709,6 +1484,26 @@ export class HostLiveComponent implements OnInit, OnDestroy {
     }
   }
 
+  async notifyTeam(): Promise<void> {
+    const sessionId = this.session()?.id;
+    if (!sessionId || this.notifying() || this.notified()) return;
+    this.notifying.set(true);
+    this.historyActionError.set(null);
+    try {
+      if (this.session()?.session_type === 'live_watch') {
+        const transitioned = await this.sessions.transitionLiveWatchToTeamReview(sessionId);
+        this.session.set(transitioned);
+      }
+      await this.sessions.sendTeamReviewSessionInvites(sessionId, { liveWatchUpload: true });
+      this.notified.set(true);
+    } catch (err) {
+      this.historyActionError.set(errorMessage(err, 'Could not notify the team.'));
+    } finally {
+      this.notifying.set(false);
+    }
+  }
+
+
   private async joinStreamPresence(sessionId: string): Promise<void> {
     const coach = this.auth.user();
     try {
@@ -719,6 +1514,7 @@ export class HostLiveComponent implements OnInit, OnDestroy {
         },
         onRosterSync: (roster) => {
           this.presentRoster.set(roster);
+          void this.refreshPlayerPermissions();
           this.cdr.markForCheck();
         },
         onEvent: (event) => {
@@ -745,7 +1541,12 @@ export class HostLiveComponent implements OnInit, OnDestroy {
     console.log('[voice:coach] host-live joinVoice', { sessionId, route: this.sessionId });
     try {
       const name = this.auth.profile()?.display_name || 'Coach';
-      await this.voice.joinSessionVoice({ sessionId, userName: name, role: 'coach' });
+      await this.voice.joinSessionVoice({
+        sessionId,
+        userName: name,
+        userId: this.auth.user()?.id,
+        role: 'coach',
+      });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error('[voice:coach] join failed', err);

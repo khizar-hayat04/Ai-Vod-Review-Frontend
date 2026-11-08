@@ -7,8 +7,10 @@ import {
   ElementRef,
   inject,
 } from '@angular/core';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, Router } from '@angular/router';
 import { CommonModule } from '@angular/common';
+import { firstValueFrom } from 'rxjs';
 import { AuthService } from './auth/auth.service';
 import { SessionsService } from './sessions/sessions.service';
 import { API_BASE_URL } from './api.config';
@@ -28,6 +30,7 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
   @ViewChild('fileInput') fileInputRef?: ElementRef<HTMLInputElement>;
 
   private readonly auth = inject(AuthService);
+  private readonly http = inject(HttpClient);
   private readonly sessions = inject(SessionsService);
   private readonly router = inject(Router);
   private readonly resumableUploads = inject(ResumableUploadService);
@@ -37,6 +40,7 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
   uploadState: 'idle' | 'uploading' | 'paused' | 'done' | 'error' = 'idle';
   uploadProgress = 0;
   errorMessage = '';
+  uploadLinkStatus: 'checking' | 'active' | 'inactive' | 'error' = 'checking';
   private resumable: ResumableUploadSession | null = null;
   private readonly apiBaseUrl = API_BASE_URL;
 
@@ -49,11 +53,35 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
     const routeSessionId = this.route.snapshot.paramMap.get('sessionId');
     if (routeSessionId) {
       this.sessionId = routeSessionId;
+      void this.checkUploadLink(routeSessionId);
     } else {
       this.errorMessage =
         'Open the upload link your coach shared (it looks like /upload/<session-id>).';
       this.uploadState = 'error';
+      this.uploadLinkStatus = 'inactive';
     }
+  }
+
+  private async checkUploadLink(sessionId: string): Promise<void> {
+    try {
+      const response = await firstValueFrom(
+        this.http.get<{ active: boolean }>(
+          `${this.apiBaseUrl}/sessions/${encodeURIComponent(sessionId)}/upload/status`
+        )
+      );
+      this.uploadLinkStatus = response.active ? 'active' : 'inactive';
+      if (!response.active) this.errorMessage = 'This upload link is no longer active.';
+    } catch (err) {
+      if (err instanceof HttpErrorResponse && [400, 404, 409].includes(err.status)) {
+        this.uploadLinkStatus = 'inactive';
+        this.errorMessage = 'This upload link is no longer active.';
+      } else {
+        console.error('Failed to validate upload link', err);
+        this.uploadLinkStatus = 'error';
+        this.errorMessage = 'Could not verify this upload link. Check your connection and refresh.';
+      }
+    }
+    this.cdr.markForCheck();
   }
 
   onFileSelected(event: Event) {
@@ -108,7 +136,7 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
   }
 
   upload() {
-    if (!this.selectedFile || !this.sessionId) return;
+    if (!this.selectedFile || !this.sessionId || this.uploadLinkStatus !== 'active') return;
     if (this.uploadState === 'uploading') return;
 
     const user = this.auth.user();
@@ -156,6 +184,9 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
           err instanceof Error && err.message.trim()
             ? err.message
             : 'Upload failed. Try again.';
+        if (this.errorMessage === 'This upload link is no longer active.') {
+          this.uploadLinkStatus = 'inactive';
+        }
         this.cdr.markForCheck();
       }
     );
@@ -188,8 +219,32 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
     } catch (err) {
       console.error('Failed to update session status', err);
       this.uploadState = 'error';
-      this.errorMessage =
-        'File uploaded, but updating session status failed. Ask your coach to refresh, or try again.';
+      try {
+        const status = await firstValueFrom(
+          this.http.get<{ active: boolean }>(
+            `${this.apiBaseUrl}/sessions/${encodeURIComponent(sessionId)}/upload/status`
+          )
+        );
+        if (!status.active) {
+          this.uploadLinkStatus = 'inactive';
+          this.errorMessage = 'This upload link is no longer active.';
+        } else {
+          this.errorMessage =
+            'File uploaded, but updating session status failed. Ask your coach to refresh, or try again.';
+        }
+      } catch (statusError) {
+        if (
+          statusError instanceof HttpErrorResponse &&
+          [400, 404].includes(statusError.status)
+        ) {
+          this.uploadLinkStatus = 'inactive';
+          this.errorMessage = 'This upload link is no longer active.';
+        } else {
+          console.error('Could not recheck upload link after session update failed', statusError);
+          this.errorMessage =
+            'File uploaded, but updating session status failed. Ask your coach to refresh, or try again.';
+        }
+      }
     }
 
     this.cdr.markForCheck();

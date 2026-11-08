@@ -2,7 +2,9 @@ export type NotificationType =
   | 'team_invite'
   | 'team_response'
   | 'solo_review_ready'
-  | 'team_review_started';
+  | 'team_review_started'
+  | 'solo_upload_ready'
+  | 'solo_session_expired';
 
 export interface TeamInvitePayload {
   team_id: string;
@@ -24,17 +26,29 @@ export interface SoloReviewReadyPayload {
   coach_name: string;
 }
 
+export interface SoloUploadReadyPayload {
+  session_id: string;
+  student_name: string;
+}
+
+export interface SoloSessionExpiredPayload {
+  coach_name: string;
+}
+
 export interface TeamReviewStartedPayload {
   session_id: string;
   team_id: string;
   team_name: string;
   coach_name: string;
+  live_watch_upload?: boolean;
 }
 
 export type NotificationPayload =
   | TeamInvitePayload
   | TeamResponsePayload
   | SoloReviewReadyPayload
+  | SoloUploadReadyPayload
+  | SoloSessionExpiredPayload
   | TeamReviewStartedPayload
   | Record<string, unknown>;
 

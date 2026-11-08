@@ -7,6 +7,7 @@ import {
   PlayerAcceptedTeam,
   PlayerSearchHit,
   PlayerTeamInvite,
+  PlayerTeamRosterView,
   TEAM_MAX_PLAYERS,
   TeamMemberStatus,
   TeamMemberView,
@@ -62,6 +63,7 @@ export class TeamsService {
     coachId: string;
     teamName: string;
     playerIds: string[];
+    logo?: File | null;
   }): Promise<CoachTeamView> {
     const name = args.teamName.trim();
     if (!name) throw new Error('Team name is required.');
@@ -82,6 +84,14 @@ export class TeamsService {
     if (teamError) throw teamError;
 
     const teamId = (team as TeamRow).id;
+    if (args.logo) {
+      try {
+        await this.uploadLogo(teamId, args.logo);
+      } catch (err) {
+        await this.supabase.from('teams').delete().eq('id', teamId);
+        throw err;
+      }
+    }
     const coachName = await this.displayNameFor(args.coachId, 'Coach');
     try {
       // Sequential inserts so the RLS cap check sees prior rows.
@@ -145,6 +155,7 @@ export class TeamsService {
       return {
         id: t.id,
         teamName: t.team_name,
+        logoUrl: t.logo_url ?? null,
         createdAt: t.created_at,
         members: mems,
         acceptedCount: mems.filter((m) => m.status === 'accepted').length,
@@ -152,6 +163,24 @@ export class TeamsService {
         declinedCount: mems.filter((m) => m.status === 'declined').length,
       };
     });
+  }
+
+  async uploadLogo(teamId: string, file: File): Promise<string> {
+    if (file.type !== 'image/png') throw new Error('Team logos must be PNG files.');
+    const path = `${teamId}/logo.png`;
+    const { error: uploadError } = await this.supabase.storage
+      .from('team-logos')
+      .upload(path, file, { cacheControl: '3600', contentType: 'image/png', upsert: true });
+    if (uploadError) throw uploadError;
+
+    const { data } = this.supabase.storage.from('team-logos').getPublicUrl(path);
+    const logoUrl = `${data.publicUrl}?v=${Date.now()}`;
+    const { error: updateError } = await this.supabase
+      .from('teams')
+      .update({ logo_url: logoUrl })
+      .eq('id', teamId);
+    if (updateError) throw updateError;
+    return logoUrl;
   }
 
   async listPendingInvites(playerId: string): Promise<PlayerTeamInvite[]> {
@@ -258,6 +287,61 @@ export class TeamsService {
   ): Promise<CoachTeamView | null> {
     const list = await this.listCoachTeams(coachId);
     return list.find((t) => t.id === teamId) ?? null;
+  }
+
+  /**
+   * Roster page for an accepted player: team name, coach, teammates.
+   * Returns null when the team is missing or the viewer is not accepted.
+   */
+  async getPlayerTeamRoster(
+    teamId: string,
+    playerId: string
+  ): Promise<PlayerTeamRosterView | null> {
+    const { data: team, error: teamError } = await this.supabase
+      .from('teams')
+      .select(
+        'id, coach_id, team_name, coach:profiles!coach_id(display_name)'
+      )
+      .eq('id', teamId)
+      .maybeSingle();
+    if (teamError) throw teamError;
+    if (!team) return null;
+
+    const { data: self, error: selfError } = await this.supabase
+      .from('team_members')
+      .select('status')
+      .eq('team_id', teamId)
+      .eq('player_id', playerId)
+      .maybeSingle();
+    if (selfError) throw selfError;
+    if ((self as { status?: TeamMemberStatus } | null)?.status !== 'accepted') {
+      return null;
+    }
+
+    const { data: members, error: membersError } = await this.supabase
+      .from('team_members')
+      .select(
+        'player_id, status, player:profiles!player_id(display_name)'
+      )
+      .eq('team_id', teamId)
+      .eq('status', 'accepted');
+    if (membersError) throw membersError;
+
+    const roster = ((members as MemberJoin[]) ?? [])
+      .map((row) => ({
+        playerId: row.player_id,
+        displayName: this.embedName(row.player, 'Player'),
+      }))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName));
+
+    const row = team as TeamWithCoach;
+    return {
+      teamId: row.id,
+      teamName: row.team_name,
+      coachId: row.coach_id,
+      coachDisplayName: this.embedName(row.coach, 'Coach'),
+      members: roster,
+    };
   }
 
   /** Remove any member row (accepted / invited / declined) — frees a roster slot. */

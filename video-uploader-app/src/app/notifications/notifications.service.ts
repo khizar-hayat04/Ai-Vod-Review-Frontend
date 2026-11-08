@@ -56,6 +56,29 @@ export class NotificationsService {
     if (error) throw error;
   }
 
+  async markRead(notificationId: string, userId: string): Promise<void> {
+    const { error } = await this.supabase
+      .from('notifications')
+      .update({ read_at: new Date().toISOString() })
+      .eq('id', notificationId)
+      .eq('user_id', userId)
+      .is('read_at', null)
+      .is('dismissed_at', null);
+    if (error) throw error;
+  }
+
+  async markSoloUploadReadyRead(sessionId: string, userId: string): Promise<void> {
+    const { error } = await this.supabase
+      .from('notifications')
+      .update({ read_at: new Date().toISOString() })
+      .eq('user_id', userId)
+      .eq('type', 'solo_upload_ready')
+      .filter('payload->>session_id', 'eq', sessionId)
+      .is('read_at', null)
+      .is('dismissed_at', null);
+    if (error) throw error;
+  }
+
   async dismiss(notificationId: string, userId: string): Promise<void> {
     const { error } = await this.supabase
       .from('notifications')

@@ -1,0 +1,364 @@
+@if (loading()) {
+  <p class="status-line">Loading team analysis…</p>
+} @else if (error()) {
+  <section class="panel hud-frame">
+    <p class="empty-title">Couldn't open analysis</p>
+    <p class="empty-desc">{{ error() }}</p>
+    <a routerLink="/workspace/teams" class="cta-button">Back to Teams</a>
+  </section>
+} @else {
+  <section class="page-identity">
+    <div class="title-row">
+      <label class="team-logo-upload" [class.is-uploading]="logoUploading()" title="Replace team logo">
+        @if (logoUrl(); as logo) {
+          <img class="avatar-logo" [src]="logo" alt="" />
+        } @else {
+          <span class="avatar" aria-hidden="true">{{ initial(teamName()) }}</span>
+        }
+        <input type="file" accept="image/png" (change)="uploadLogo($event)" [disabled]="logoUploading()" />
+        <span class="logo-edit-hint" aria-hidden="true">✎</span>
+      </label>
+      <div>
+        <h1>{{ teamName() }}</h1>
+        <p class="meta">
+          Coach {{ coachName() }}
+          ·
+          {{ memberCount() }}
+          {{ memberCount() === 1 ? 'member' : 'members' }}
+        </p>
+      </div>
+    </div>
+    <div class="page-actions">
+      <button
+        type="button"
+        class="cta-button"
+        [disabled]="startingLive() || players().length === 0"
+        (click)="startLiveWatch()"
+      >
+        {{ startingLive() ? 'Starting…' : 'Start Live Watch Session' }}
+      </button>
+      <a
+        class="ghost-btn manage-roster-btn"
+        [routerLink]="['/workspace/teams']"
+        [queryParams]="{ manage: teamId() }"
+      >
+        Manage roster
+      </a>
+    </div>
+  </section>
+
+  @if (startError(); as serr) {
+    <p class="start-error">{{ serr }}</p>
+  }
+
+  @if (players().length === 0) {
+    <section class="panel hud-frame">
+      <p class="empty-title">No accepted players yet</p>
+      <p class="empty-desc">
+        Analysis columns appear once players accept their invites.
+      </p>
+    </section>
+  } @else {
+    <section class="player-columns" aria-label="Team player comparison">
+      @for (player of players(); track player.playerId) {
+        <article class="player-col hud-frame">
+          <header class="col-header">
+            <span class="col-avatar" aria-hidden="true">{{
+              initial(player.displayName)
+            }}</span>
+            <h2 class="col-name">{{ player.displayName }}</h2>
+            @if (trackerUrl(player.valorant); as url) {
+              <a
+                class="tracker-link"
+                [href]="url"
+                target="_blank"
+                rel="noopener noreferrer"
+                [attr.aria-label]="'Open ' + player.displayName + ' on tracker.gg'"
+                title="Open tracker.gg profile"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="16"
+                  height="16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M14 5h5v5" />
+                  <path d="M10 14 19 5" />
+                  <path d="M19 13v6a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h6" />
+                </svg>
+              </a>
+            }
+            <button
+              type="button"
+              class="notes-toggle"
+              [class.is-open]="isNotesOpen(player.playerId)"
+              [class.has-note]="!!(noteDrafts()[player.playerId] || '').trim()"
+              (click)="toggleNotes(player.playerId, $event)"
+              [attr.aria-expanded]="isNotesOpen(player.playerId)"
+              [attr.aria-label]="'Private notes for ' + player.displayName"
+              title="Private notes"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M4 4h12a2 2 0 0 1 2 2v14l-4-2.5L10 20l-4-2.5L2 20V6a2 2 0 0 1 2-2z"/>
+                <path d="M7 9h8M7 13h5"/>
+              </svg>
+            </button>
+          </header>
+
+          @if (isNotesOpen(player.playerId)) {
+            <div class="notes-panel" (click)="$event.stopPropagation()">
+              <label class="notes-label" [attr.for]="'team-note-' + player.playerId">
+                Private notes
+              </label>
+              <textarea
+                [id]="'team-note-' + player.playerId"
+                class="notes-input"
+                rows="4"
+                [ngModel]="noteDrafts()[player.playerId] || ''"
+                (ngModelChange)="onNoteDraft(player.playerId, $event)"
+                (blur)="saveNote(player.playerId)"
+                placeholder="Only you can see these notes…"
+              ></textarea>
+              <div class="notes-actions">
+                <button
+                  type="button"
+                  class="save-btn"
+                  [disabled]="!!noteSaving()[player.playerId]"
+                  (click)="saveNote(player.playerId, $event)"
+                >
+                  {{ noteSaving()[player.playerId] ? 'Saving…' : 'Save' }}
+                </button>
+                @if (noteSaved()[player.playerId]) {
+                  <span class="save-status">Saved</span>
+                }
+                @if (noteErrors()[player.playerId]; as noteError) {
+                  <span class="save-error">{{ noteError }}</span>
+                }
+              </div>
+            </div>
+          }
+
+          <div class="badge-row">
+            @if (player.standout) {
+              <span class="standout-badge is-standout">Team Standout</span>
+            }
+            @if (player.needsFocus) {
+              <span class="standout-badge is-focus">Needs Focus</span>
+            }
+          </div>
+
+          @if (player.valorant?.linked) {
+            @if (valorantHandle(player.valorant); as handle) {
+            <div class="rank-block">
+              @if (player.valorant?.rank; as rank) {
+                @if (rank.icon) {
+                  <img
+                    class="rank-icon"
+                    [src]="rank.icon"
+                    [alt]="rank.tier ?? 'Rank'"
+                    crossorigin="anonymous"
+                  />
+                }
+                <div>
+                  <p class="rank-handle">{{ handle }}</p>
+                  <p class="rank-tier">
+                    {{ rank.tier ?? 'Unranked' }}
+                    @if (formatRr(rank.rr)) {
+                      <span class="rank-rr">{{ formatRr(rank.rr) }}</span>
+                    }
+                  </p>
+                </div>
+              } @else {
+                <p class="rank-handle">{{ handle }}</p>
+                <p class="muted">Rank unavailable</p>
+              }
+            </div>
+            } @else if (player.valorant?.available === false) {
+              <p class="muted">Valorant stats temporarily unavailable</p>
+            } @else {
+              <p class="muted">Valorant account linked</p>
+            }
+          } @else if (player.valorant === null) {
+            <p class="muted">Valorant stats unavailable</p>
+          } @else {
+            <p class="muted">No Valorant account linked</p>
+          }
+
+          @if (winLossLabel(player.valorant); as record) {
+            <div class="record-row">
+              <p class="stat-label">{{ matchSampleLabel(player.valorant) }}</p>
+              <p class="stat-value">{{ record }}</p>
+            </div>
+          } @else if (player.valorant?.linked) {
+            <p class="muted">Match record unavailable</p>
+          }
+        </article>
+      }
+    </section>
+
+    <section class="charts-grid">
+      <article class="panel hud-frame">
+        <div class="panel-heading">
+          <p class="panel-eyebrow">Comparison</p>
+          <p class="panel-title">Mistakes</p>
+        </div>
+        @if (mistakeBars(); as chart) {
+          <svg
+            class="bar-chart"
+            [attr.viewBox]="'0 0 ' + chart.width + ' ' + chart.height"
+            role="img"
+            aria-label="Mistake counts across the roster"
+          >
+            @for (bar of chart.bars; track bar.playerId) {
+              <text
+                class="bar-label"
+                [attr.x]="chart.trackX - 10"
+                [attr.y]="bar.y + 11"
+              >
+                {{ bar.label }}
+              </text>
+              <rect
+                class="bar-track"
+                [attr.x]="chart.trackX"
+                [attr.y]="bar.y"
+                [attr.width]="chart.trackWidth"
+                height="14"
+              />
+              <rect
+                class="bar-fill is-mistake"
+                [class.is-standout]="bar.standout"
+                [attr.x]="chart.trackX"
+                [attr.y]="bar.y"
+                [attr.width]="bar.barWidth"
+                height="14"
+              >
+                <title>{{ bar.label }} — {{ bar.value }}</title>
+              </rect>
+              <text
+                class="bar-value"
+                [attr.x]="chart.trackX + bar.barWidth + 8"
+                [attr.y]="bar.y + 11"
+              >
+                {{ bar.value }}
+              </text>
+            }
+          </svg>
+        }
+      </article>
+
+      <article class="panel hud-frame">
+        <div class="panel-heading">
+          <p class="panel-eyebrow">Comparison</p>
+          <p class="panel-title">Good Plays</p>
+        </div>
+        @if (goodPlayBars(); as chart) {
+          <svg
+            class="bar-chart"
+            [attr.viewBox]="'0 0 ' + chart.width + ' ' + chart.height"
+            role="img"
+            aria-label="Good play counts across the roster"
+          >
+            @for (bar of chart.bars; track bar.playerId) {
+              <text
+                class="bar-label"
+                [attr.x]="chart.trackX - 10"
+                [attr.y]="bar.y + 11"
+              >
+                {{ bar.label }}
+              </text>
+              <rect
+                class="bar-track"
+                [attr.x]="chart.trackX"
+                [attr.y]="bar.y"
+                [attr.width]="chart.trackWidth"
+                height="14"
+              />
+              <rect
+                class="bar-fill is-good"
+                [class.is-standout]="bar.standout"
+                [attr.x]="chart.trackX"
+                [attr.y]="bar.y"
+                [attr.width]="bar.barWidth"
+                height="14"
+              >
+                <title>{{ bar.label }} — {{ bar.value }}</title>
+              </rect>
+              <text
+                class="bar-value"
+                [attr.x]="chart.trackX + bar.barWidth + 8"
+                [attr.y]="bar.y + 11"
+              >
+                {{ bar.value }}
+              </text>
+            }
+          </svg>
+        }
+      </article>
+    </section>
+
+    <section class="panel hud-frame team-patterns-panel">
+      <div class="panel-heading">
+        <p class="panel-eyebrow">Across the roster</p>
+        <p class="panel-title">Team Mistake Patterns</p>
+      </div>
+      @if (patternsLoading()) {
+        <p class="panel-desc">Finding repeated patterns…</p>
+      } @else if (patternsError(); as patternError) {
+        <p class="panel-desc">{{ patternError }}</p>
+      } @else if (teamMistakePatterns().length === 0) {
+        <p class="panel-desc">No repeated mistake patterns across the team yet.</p>
+      } @else {
+        <div class="team-pattern-list">
+          @for (group of teamMistakePatterns(); track group.label) {
+            <article class="team-pattern-row">
+              <div class="team-pattern-heading">
+                <h3>{{ group.label }}</h3>
+                <span class="team-pattern-total">×{{ group.count }}</span>
+              </div>
+              <div class="team-pattern-players">
+                @for (player of group.player_breakdown; track player.player_name) {
+                  <span class="team-pattern-chip">{{ player.player_name }} ×{{ player.count }}</span>
+                }
+              </div>
+            </article>
+          }
+        </div>
+      }
+    </section>
+
+    <section class="panel hud-frame live-notes-history-panel">
+      <div class="panel-heading">
+        <p class="panel-eyebrow">Team session history</p>
+        <p class="panel-title">Session History</p>
+      </div>
+      @if (liveWatchSessions().length === 0) {
+        <p class="panel-desc">No saved team sessions yet.</p>
+      } @else {
+        <div class="live-notes-history-list">
+          @for (session of liveWatchSessions(); track session.id) {
+            <a
+              class="live-notes-history-row"
+              [routerLink]="session.session_type === 'live_watch' && !(session.youtube_video_id || session.video_url) ? ['/session', session.id, 'live-watch'] : ['/session', session.id, 'host-live']"
+              [queryParams]="{ history: '1' }"
+            >
+              <span>
+                <strong>{{ session.created_at | date: 'MMM d, y, h:mm a' }}</strong>
+                <small>{{ sessionDurationLabel(session) }} · {{ session.youtube_video_id || session.video_url ? 'Stream attached' : 'No stream attached' }}</small>
+              </span>
+              <span class="history-card-actions">
+                <span class="history-open">Open Notes →</span>
+                <button type="button" class="history-remove-btn" (click)="removeSession(session, $event)" [disabled]="deletingSessionId() === session.id" aria-label="Remove session" title="Remove session">×</button>
+              </span>
+            </a>
+          }
+        </div>
+      }
+      @if (sessionHistoryError(); as historyError) { <p class="panel-desc session-history-error">{{ historyError }}</p> }
+    </section>
+  }
+}

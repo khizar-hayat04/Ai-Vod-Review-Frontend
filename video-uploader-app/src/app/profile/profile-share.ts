@@ -6,6 +6,11 @@ export function publicProfileUrl(playerId: string): string {
   return `${origin}/p/${encodeURIComponent(playerId)}`;
 }
 
+/** tracker.gg Valorant overview for a Riot ID handle (Name#TAG). */
+export function trackerGgValorantUrl(handle: string): string {
+  return `https://tracker.gg/valorant/profile/riot/${encodeURIComponent(handle)}/overview`;
+}
+
 /** Absolute public performance-card URL for a coach. */
 export function publicCoachProfileUrl(coachId: string): string {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';

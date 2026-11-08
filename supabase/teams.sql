@@ -10,6 +10,8 @@ create table if not exists public.teams (
   created_at timestamptz not null default now()
 );
 
+alter table public.teams add column if not exists logo_url text;
+
 alter table public.teams enable row level security;
 
 create table if not exists public.team_members (
@@ -85,12 +87,30 @@ as $$
   limit 12;
 $$;
 
+create or replace function public.is_accepted_team_member(p_team_id uuid, p_user_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from public.team_members tm
+    where tm.team_id = p_team_id
+      and tm.player_id = p_user_id
+      and tm.status = 'accepted'
+  );
+$$;
+
 revoke all on function public.is_team_coach(uuid, uuid) from public;
 revoke all on function public.is_team_member(uuid, uuid) from public;
+revoke all on function public.is_accepted_team_member(uuid, uuid) from public;
 revoke all on function public.team_member_count(uuid) from public;
 revoke all on function public.search_players(text) from public;
 grant execute on function public.is_team_coach(uuid, uuid) to authenticated;
 grant execute on function public.is_team_member(uuid, uuid) to authenticated;
+grant execute on function public.is_accepted_team_member(uuid, uuid) to authenticated;
 grant execute on function public.team_member_count(uuid) to authenticated;
 grant execute on function public.search_players(text) to authenticated;
 
@@ -122,6 +142,10 @@ create policy "team_members_select_involved"
   using (
     auth.uid() = player_id
     or public.is_team_coach(team_id, auth.uid())
+    or (
+      status = 'accepted'
+      and public.is_accepted_team_member(team_id, auth.uid())
+    )
   );
 
 drop policy if exists "team_members_insert_coach" on public.team_members;

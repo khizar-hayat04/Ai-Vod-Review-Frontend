@@ -1,24 +1,7 @@
-<header class="app-header" [class.is-workspace]="showSearch">
+<header class="app-header" [class.is-workspace]="isWorkspace">
   <a routerLink="/" class="brand-mark" routerLinkActive="is-active" [routerLinkActiveOptions]="{ exact: true }">
     Elusive
   </a>
-
-  @if (showSearch && isLoggedIn()) {
-    <label class="header-search" aria-label="Search (coming soon)">
-      <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75">
-        <circle cx="11" cy="11" r="7" />
-        <path d="M20 20l-3.5-3.5" stroke-linecap="round" />
-      </svg>
-      <input
-        type="search"
-        class="search-input"
-        placeholder="Search…"
-        tabindex="-1"
-        readonly
-        aria-disabled="true"
-      />
-    </label>
-  }
 
   <div class="header-right">
     <nav class="header-nav" aria-label="Main">
@@ -97,7 +80,7 @@
                   <li
                     class="bell-item"
                     [class.is-unread]="!n.readAt"
-                    [class.is-clickable]="isSoloReady(n) || isTeamReviewStarted(n)"
+                    [class.is-clickable]="isSoloReady(n) || isSoloUploadReady(n) || isTeamReviewStarted(n)"
                     (click)="onNotificationClick(n)"
                   >
                     <div class="bell-item-top">

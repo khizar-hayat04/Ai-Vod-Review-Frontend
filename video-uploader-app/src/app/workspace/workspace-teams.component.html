@@ -19,9 +19,18 @@
         </p>
       </div>
       @if (selectedTeam()) {
-        <button type="button" class="ghost-btn" (click)="closeTeamDetail()">
-          ← All teams
-        </button>
+        <div class="teams-header-actions">
+          <button
+            type="button"
+            class="ghost-btn"
+            (click)="openAnalysis(selectedTeam()!.id)"
+          >
+            ← Team Analysis
+          </button>
+          <button type="button" class="ghost-btn" (click)="closeTeamDetail()">
+            ← All teams
+          </button>
+        </div>
       } @else if (!showRegisterForm()) {
         <button type="button" class="cta-button" (click)="openRegisterForm()">
           Register New Team
@@ -31,9 +40,21 @@
 
     @if (selectedTeam(); as detail) {
       <div class="team-detail">
-        <h2 class="team-name">{{ detail.teamName }}</h2>
-        <p class="meta muted">{{ memberStatusSummary(detail) }}</p>
-
+        <div class="team-detail-heading">
+          <label class="team-logo-upload" [class.is-uploading]="logoUploading()" title="Replace team logo">
+            @if (detail.logoUrl; as logo) {
+              <img class="avatar-logo" [src]="logo" alt="" />
+            } @else {
+              <span class="avatar" aria-hidden="true">{{ initial(detail.teamName) }}</span>
+            }
+            <input type="file" accept="image/png" (change)="uploadTeamLogo(detail, $event)" [disabled]="logoUploading()" />
+            <span class="logo-edit-hint" aria-hidden="true">✎</span>
+          </label>
+          <div>
+            <h2 class="team-name">{{ detail.teamName }}</h2>
+            <p class="meta muted">{{ memberStatusSummary(detail) }}</p>
+          </div>
+        </div>
         <ul class="roster-list" aria-label="Team roster">
           @for (m of detail.members; track m.playerId) {
             <li class="roster-row" [attr.data-status]="m.status">
@@ -172,6 +193,9 @@
             autocomplete="off"
           />
 
+          <label class="field-label logo-file-field" for="team-logo">Team logo (PNG, optional)</label>
+          <input id="team-logo" class="field-input" type="file" accept="image/png" (change)="onLogoSelected($event)" />
+
           <p class="field-label">Invite players (up to 5)</p>
           <div class="invite-slots">
             @for (slot of inviteSlots(); track $index; let i = $index) {
@@ -266,13 +290,19 @@
               <button
                 type="button"
                 class="team-row-btn"
-                (click)="openTeamDetail(team.id)"
+                (click)="openAnalysis(team.id)"
               >
                 <div class="team-row-main">
                   <h2 class="team-name">{{ team.teamName }}</h2>
                   <p class="meta muted">{{ memberStatusSummary(team) }}</p>
                 </div>
-                <span class="team-open-hint">Manage →</span>
+              </button>
+              <button
+                type="button"
+                class="ghost-btn team-manage-btn"
+                (click)="openAnalysis(team.id)"
+              >
+                Manage
               </button>
             </li>
           }

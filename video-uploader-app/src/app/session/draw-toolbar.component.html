@@ -1,0 +1,211 @@
+<div class="draw-controls-wrapper" (click)="$event.stopPropagation()">
+  <div class="draw-toolbar-shell" *ngIf="isOpen">
+    <div
+      class="draw-toolbar-panel"
+      [class.is-confirming-title]="explanationAwaitingTitle"
+    >
+      <div
+        class="draw-select-row"
+        [class.is-deprioritized]="explanationAwaitingTitle"
+        role="group"
+        aria-label="Color and tools"
+      >
+        <div class="draw-swatch-row" role="group" aria-label="Draw color">
+          <button
+            *ngFor="let swatch of drawColors"
+            type="button"
+            class="shape-btn color-swatch"
+            [style.background]="swatch.value"
+            [class.color-swatch--light]="swatch.id === 'white' || swatch.id === 'yellow'"
+            [class.selected]="currentColor === swatch.value"
+            (click)="selectDrawColor(swatch.value, $event)"
+            [title]="swatch.label"
+            [attr.aria-label]="swatch.label + ' draw color'"
+            [disabled]="explanationAwaitingTitle"
+          ></button>
+        </div>
+        <span class="draw-v-divider" aria-hidden="true"></span>
+        <div class="draw-tool-row" role="group" aria-label="Drawing tools">
+          <button class="shape-btn" type="button" (click)="selectTool('arrow', $event)" [class.selected]="currentTool === 'arrow'" title="Arrow" aria-label="Arrow tool" [disabled]="explanationAwaitingTitle">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l16-16"/><path d="M10 4h10v10"/></svg>
+          </button>
+          <button class="shape-btn" type="button" (click)="selectTool('pen', $event)" [class.selected]="currentTool === 'pen'" title="Pen" aria-label="Pen tool" [disabled]="explanationAwaitingTitle">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4-1 10-10-3-3-10 10-1 4z"/></svg>
+          </button>
+          <button class="shape-btn" type="button" (click)="selectTool('circle', $event)" [class.selected]="currentTool === 'circle'" title="Circle" aria-label="Circle tool" [disabled]="explanationAwaitingTitle">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="7"/></svg>
+          </button>
+          <button class="shape-btn" type="button" (click)="selectTool('square', $event)" [class.selected]="currentTool === 'square'" title="Square" aria-label="Square tool" [disabled]="explanationAwaitingTitle">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="5" width="14" height="14" rx="1"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="draw-action-strip" *ngIf="!explanationAwaitingTitle" role="group" aria-label="Draw actions">
+        <div class="draw-history-stack" role="group" aria-label="Drawing history">
+          <button
+            type="button"
+            class="draw-stack-btn"
+            (click)="emitUndo($event)"
+            [disabled]="!canUndo"
+            aria-label="Undo draw action"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 14 4 9l5-5"/>
+              <path d="M4 9h10a5 5 0 0 1 0 10h-1"/>
+            </svg>
+            <span>Undo</span>
+          </button>
+          <button
+            type="button"
+            class="draw-stack-btn"
+            (click)="emitRedo($event)"
+            [disabled]="!canRedo"
+            aria-label="Redo draw action"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m15 14 5-5-5-5"/>
+              <path d="M20 9H10a5 5 0 0 0 0 10h1"/>
+            </svg>
+            <span>Redo</span>
+          </button>
+          <button
+            type="button"
+            class="draw-stack-btn"
+            (click)="emitClear($event)"
+            aria-label="Clear drawing"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 6h18"/>
+              <path d="M8 6V4h8v2"/>
+              <path d="m19 6-.8 12.1a2 2 0 0 1-2 1.9H7.8a2 2 0 0 1-2-1.9L5 6"/>
+            </svg>
+            <span>Clear</span>
+          </button>
+        </div>
+
+        <ng-container *ngIf="showExplanationRecord">
+          <span class="draw-v-divider draw-v-divider--tall" aria-hidden="true"></span>
+          <div class="draw-recording-actions" role="group" aria-label="Explanation recording">
+            <button
+              *ngIf="!showExplanationSaveControls"
+              class="player-btn draw-action-btn draw-record-btn draw-strip-cta"
+              type="button"
+              (click)="startExplanationRecording($event)"
+              [disabled]="explanationSaving"
+              aria-label="Record explanation"
+              title="Record mic + drawings for this moment"
+            >
+              Record
+            </button>
+            <ng-container *ngIf="showExplanationSaveControls">
+              <button
+                class="player-btn draw-action-btn draw-discard-btn draw-strip-cta"
+                type="button"
+                (click)="discardExplanationRecording($event)"
+                [disabled]="explanationSaving"
+                aria-label="Discard explanation recording"
+              >
+                Discard
+              </button>
+              <button
+                class="player-btn draw-action-btn draw-save-btn draw-strip-cta"
+                type="button"
+                (click)="saveExplanationRecording($event)"
+                [disabled]="explanationSaving"
+                aria-label="Save explanation recording"
+              >
+                Save
+              </button>
+            </ng-container>
+          </div>
+        </ng-container>
+
+        <ng-container *ngIf="soloRecording">
+          <span class="draw-v-divider draw-v-divider--tall" aria-hidden="true"></span>
+          <div class="draw-recording-actions" role="group" aria-label="Solo explanation save">
+            <button
+              class="player-btn draw-action-btn draw-save-btn draw-strip-cta"
+              type="button"
+              (click)="startSoloSave($event)"
+              [disabled]="!canUndo || explanationSaving"
+              aria-label="Save explanation"
+              title="Save drawing explanation"
+            >
+              Save
+            </button>
+          </div>
+        </ng-container>
+      </div>
+
+      <p
+        class="draw-record-status draw-record-status--dot"
+        *ngIf="!explanationAwaitingTitle && isRecording"
+        aria-live="polite"
+      >
+        <span class="draw-rec-dot" aria-hidden="true"></span>
+        Recording — tools stay active
+      </p>
+      <p
+        class="draw-record-status"
+        *ngIf="!explanationAwaitingTitle && !isRecording && explanationPendingSave"
+        aria-live="polite"
+      >
+        Ready to save — retry if upload failed
+      </p>
+
+      <div
+        class="draw-title-card"
+        *ngIf="explanationAwaitingTitle"
+        (click)="$event.stopPropagation()"
+      >
+        <label class="explanation-title-label" for="draw-toolbar-title-input">
+          Title (optional, 4-5 words)
+        </label>
+        <input
+          id="draw-toolbar-title-input"
+          class="explanation-title-input"
+          type="text"
+          maxlength="60"
+          [value]="explanationTitleDraft"
+          (input)="onExplanationTitleInput($event)"
+          [disabled]="explanationSaving"
+          placeholder="e.g. Fix rotate timing"
+        />
+        <div class="draw-recording-actions">
+          <button
+            class="player-btn draw-action-btn draw-save-btn draw-strip-cta"
+            type="button"
+            (click)="confirmExplanationSave($event)"
+            [disabled]="explanationSaving"
+          >
+            {{ explanationSaving ? 'Saving…' : 'Confirm and upload' }}
+          </button>
+          <button
+            class="player-btn draw-action-btn draw-discard-btn draw-strip-cta"
+            type="button"
+            (click)="discardExplanationRecording($event)"
+            [disabled]="explanationSaving"
+          >
+            Discard
+          </button>
+        </div>
+      </div>
+
+      <p class="draw-record-error" *ngIf="explanationRecordError">{{ explanationRecordError }}</p>
+    </div>
+  </div>
+
+  <button
+    class="player-btn draw-toggle-btn"
+    type="button"
+    (click)="toggle($event)"
+    [class.active]="isOpen"
+    [disabled]="!enabled"
+    [attr.aria-expanded]="isOpen"
+    [attr.title]="enabled ? 'Toggle drawing tools' : disabledTitle"
+    aria-label="Toggle drawing tools"
+  >
+    DRAW
+  </button>
+</div>
