@@ -1,10 +1,10 @@
 import {
   Component, Input, Output, EventEmitter, ViewChild, ElementRef, AfterViewInit,
-  OnDestroy, OnChanges, SimpleChanges, ChangeDetectorRef, HostListener, inject, signal
+  OnDestroy, OnChanges, SimpleChanges, ChangeDetectorRef, HostListener, SecurityContext, inject, signal
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { SafeResourceUrl } from '@angular/platform-browser';
+import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { SessionPhotoOverlay, SessionTextOverlay } from './sessions/session.model';
 import { PresentParticipant, SessionSyncService } from './sessions/session-sync.service';
 import { SessionSyncEvent } from './sessions/session-sync.model';
@@ -21,6 +21,8 @@ import { PlayerAttributionSelectorComponent } from './session/player-attribution
 import { NativeVideoSource, VideoSource, YouTubeVideoSource } from './session/video-source';
 import { SoloNarrationService } from './session/solo-narration.service';
 import { SoloReviewStateService } from './session/solo-review-state.service';
+import { VoiceParticipantOverlayComponent } from './shared/voice-participant-overlay/voice-participant-overlay.component';
+import { PrivateVideoAccessService } from './shared/private-video-access.service';
 
 
 type DrawTool = 'pen' | 'circle' | 'arrow' | 'square';
@@ -79,7 +81,13 @@ interface RecurringAlertState {
 @Component({
   selector: 'app-video-review',
   standalone: true,
-  imports: [CommonModule, FormsModule, DrawToolbarComponent, PlayerAttributionSelectorComponent],
+  imports: [
+    CommonModule,
+    FormsModule,
+    DrawToolbarComponent,
+    PlayerAttributionSelectorComponent,
+    VoiceParticipantOverlayComponent,
+  ],
   templateUrl: './video-review.component.html',
   styleUrl: './video-review.component.css'
 })
@@ -122,6 +130,18 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   @Input() teamReview = false;
   /** Currently-connected players for the attribution selector. */
   @Input() attributionPlayers: PresentParticipant[] = [];
+  get voiceCoachName(): string {
+    if (this.voice.localRole() === 'coach') {
+      return this.auth.profile()?.display_name?.trim() || 'Coach';
+    }
+    return this.attributionPlayers.find((p) => p.role === 'coach')?.displayName || 'Coach';
+  }
+  get voiceStudentName(): string | null {
+    if (this.voice.localRole() === 'player') {
+      return this.auth.profile()?.display_name?.trim() || 'Student';
+    }
+    return this.attributionPlayers.find((p) => p.role === 'player')?.displayName || null;
+  }
   /** Text annotation overlays on the video */
   @Input() textOverlays: SessionTextOverlay[] = [];
   @Output() textOverlaysChange = new EventEmitter<SessionTextOverlay[]>();
@@ -163,12 +183,14 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
 
 
   private readonly sessionSync = inject(SessionSyncService);
-  private readonly voice = inject(VoiceSessionService);
+  readonly voice = inject(VoiceSessionService);
   private readonly explanations = inject(ExplanationsService);
   private readonly sessionNotes = inject(SessionNotesService);
   private readonly sessions = inject(SessionsService);
   private readonly recurringMistakes = inject(RecurringMistakesService);
   private readonly auth = inject(AuthService);
+  private readonly sanitizer = inject(DomSanitizer);
+  private readonly privateVideoAccess = inject(PrivateVideoAccessService);
   private readonly soloNarration = inject(SoloNarrationService);
   private readonly soloReview = inject(SoloReviewStateService);
   private soloReviewStateRestored = false;
@@ -450,6 +472,8 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   private boundMediaStream: MediaStream | null = null;
   private videoSource: VideoSource | null = null;
   private sourceSubscriptions: Array<() => void> = [];
+  private stopPrivateVideoAccess: (() => void) | null = null;
+  privateVideoError: string | null = null;
   private destroyed = false;
 
   constructor(private cdr: ChangeDetectorRef) {}
@@ -457,6 +481,13 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['mediaStream'] && this.videoElRef) {
       this.applyMediaStream(this.mediaStream);
+    }
+    if (
+      (changes['videoUrl'] || changes['syncSessionId']) &&
+      this.videoElRef &&
+      !this.stopPrivateVideoAccess
+    ) {
+      void this.attachPrivateVideoAccess();
     }
     if (changes['coachId'] && this.coachId?.trim()) {
       this.resolvedCoachId = this.coachId.trim();
@@ -509,6 +540,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       });
     } else if (this.videoElRef) {
       this.videoSource = new NativeVideoSource(this.videoElRef.nativeElement);
+      void this.attachPrivateVideoAccess();
       if (this.soloRecording && this.syncSessionId) {
         void this.soloNarration.start(
           this.syncSessionId,
@@ -565,6 +597,8 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     this.destroyed = true;
     this.stopSoloScreenSharing();
     this.sourceSubscriptions.forEach((unsubscribe) => unsubscribe());
+    this.stopPrivateVideoAccess?.();
+    this.stopPrivateVideoAccess = null;
     this.videoSource?.destroy();
     this.hideExplanationMarkerTooltip();
     this.stopLiveClock();
@@ -579,9 +613,41 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
       clearTimeout(this.askingQuestionTimer);
       this.askingQuestionTimer = null;
     }
+
     try { window.removeEventListener('resize', this.updateControlsHeight); } catch {}
     if (this.syncSessionId && !this.externalSync) {
       void this.sessionSync.leave();
+    }
+  }
+
+  get videoPlaybackUrl(): SafeResourceUrl | null {
+    const raw = this.sanitizer.sanitize(SecurityContext.RESOURCE_URL, this.videoUrl);
+    return raw?.startsWith('r2://') ? null : this.videoUrl;
+  }
+
+  private async attachPrivateVideoAccess(): Promise<void> {
+    const sessionId = this.syncSessionId;
+    const element = this.videoElRef?.nativeElement;
+    const reference = this.sanitizer.sanitize(SecurityContext.RESOURCE_URL, this.videoUrl);
+    if (!sessionId || !element || !reference?.startsWith('r2://')) return;
+    try {
+      const stop = await this.privateVideoAccess.attach(
+        sessionId,
+        reference,
+        element,
+        (message) => {
+          this.privateVideoError = message;
+          this.cdr.markForCheck();
+        }
+      );
+      if (this.destroyed) stop();
+      else this.stopPrivateVideoAccess = stop;
+    } catch (error) {
+      if (!this.destroyed) {
+        console.error('Could not load authorized private video', error);
+        this.privateVideoError = 'Could not load this private video. Refresh the session and try again.';
+        this.cdr.markForCheck();
+      }
     }
   }
 

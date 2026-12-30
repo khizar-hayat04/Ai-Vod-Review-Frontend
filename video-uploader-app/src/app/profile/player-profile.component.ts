@@ -146,7 +146,7 @@ export class PlayerProfileComponent implements OnInit {
         .replace(/^-|-$/g, '') || 'player';
 
       const anchor = document.createElement('a');
-      anchor.download = `elusive-profile-${slug}.png`;
+      anchor.download = `vodly-profile-${slug}.png`;
       anchor.href = canvas.toDataURL('image/png');
       anchor.click();
     } catch (err) {

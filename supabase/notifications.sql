@@ -1,4 +1,4 @@
--- Notifications: solo_review_ready, solo_upload_ready, team_review_started + realtime.
+-- Notifications: solo, team, and gameplay submission alerts + realtime.
 -- Safe to re-run in Supabase SQL Editor.
 
 create table if not exists public.notifications (
@@ -41,7 +41,11 @@ alter table public.notifications
     'solo_review_ready',
     'team_review_started',
     'solo_upload_ready',
-    'solo_session_expired'
+    'solo_session_expired',
+    'solo_session_cancelled',
+    'solo_session_expiring',
+    'gameplay_submission_received',
+    'connected_session_invite'
   ));
 
 create index if not exists notifications_user_created_idx
@@ -50,6 +54,10 @@ create index if not exists notifications_user_created_idx
 create unique index if not exists notifications_solo_upload_ready_once_idx
   on public.notifications ((payload->>'session_id'))
   where type = 'solo_upload_ready';
+
+create unique index if not exists notifications_gameplay_submission_once_idx
+  on public.notifications ((payload->>'submission_id'))
+  where type = 'gameplay_submission_received';
 
 drop index if exists notifications_user_unread_idx;
 create index if not exists notifications_user_unread_idx
@@ -175,10 +183,11 @@ declare
   v_student_name text;
 begin
   if new.session_type is distinct from 'solo_recording'
-    or old.student_upload_requested is distinct from true
     or new.student_upload_requested is distinct from true
+    or new.status is distinct from 'live'
     or new.coach_id is null
     or new.player_id is null
+    or nullif(btrim(new.video_url), '') is null
     or new.video_uploaded_at is null then
     return new;
   end if;

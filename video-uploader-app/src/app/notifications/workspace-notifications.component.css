@@ -1,0 +1,203 @@
+:host {
+  display: block;
+  color: var(--text-primary);
+}
+
+.notifications-page {
+  position: relative;
+  padding: clamp(1.15rem, 2.5vw, 1.6rem);
+  margin-bottom: 1.25rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
+}
+
+.notifications-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.notifications-eyebrow {
+  margin: 0 0 0.3rem;
+  color: var(--text-secondary);
+  font: 0.65rem var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.notifications-title {
+  margin: 0;
+  font: 700 1.4rem var(--font-heading);
+  text-transform: uppercase;
+}
+
+.mark-all-button,
+.load-more-button {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control, 12px);
+  padding: 0.55rem 0.8rem;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: 0.7rem var(--font-mono);
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.mark-all-button:hover:not(:disabled),
+.load-more-button:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.mark-all-button:disabled,
+.load-more-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.notification-tabs {
+  display: flex;
+  gap: 0.4rem;
+  margin-top: 1.15rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.notification-tabs button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 0.55rem 0.75rem;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 0.72rem var(--font-mono);
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.notification-tabs button.is-active {
+  border-bottom-color: var(--accent-primary, #dc2626);
+  color: var(--text-primary);
+}
+
+.notifications-empty,
+.notifications-error {
+  margin: 0;
+  padding: 1.2rem 0.25rem;
+  color: var(--text-secondary);
+  font: 0.8rem var(--font-mono);
+}
+
+.notifications-error {
+  color: var(--accent-primary, #dc2626);
+}
+
+.notification-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0.8rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notification-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.8rem;
+  width: 100%;
+  padding: 0.85rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.55rem;
+  background: rgba(0, 0, 0, 0.18);
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.notification-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--border-strong);
+}
+
+.notification-row.is-unread {
+  color: var(--text-primary);
+}
+
+.notification-icon {
+  flex: 0 0 auto;
+  width: 1.05rem;
+  height: 1.05rem;
+  margin-top: 0.1rem;
+  color: var(--text-secondary);
+}
+
+.notification-icon svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.notification-copy {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.notification-body {
+  font: 0.95rem/1.4 var(--font-body);
+  overflow-wrap: anywhere;
+}
+
+.notification-row.is-unread .notification-body {
+  font-weight: 600;
+}
+
+.notification-meta {
+  color: var(--text-secondary);
+  font: 0.62rem var(--font-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.notification-action {
+  color: var(--accent-secondary, #69dfb2);
+  font: 0.68rem var(--font-mono);
+  letter-spacing: 0.025em;
+}
+
+.notification-unread-dot {
+  flex: 0 0 auto;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-top: 0.35rem;
+  border-radius: 50%;
+  background: var(--accent-primary, #dc2626);
+}
+
+.notification-dismissed {
+  flex: 0 0 auto;
+  padding: 0.2rem 0.45rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font: 0.6rem var(--font-mono);
+  text-transform: uppercase;
+}
+
+.load-more-button {
+  display: block;
+  margin: 0.9rem auto 0;
+}
+
+@media (max-width: 600px) {
+  .notifications-heading {
+    flex-direction: column;
+  }
+
+  .notification-row {
+    gap: 0.55rem;
+    padding: 0.7rem;
+  }
+}

@@ -109,6 +109,16 @@
           (click)="chooseShareUploadLink()"
           [disabled]="creating"
         >
+          @if (pendingSoloCount(); as pending) {
+            <span
+              class="pending-count-pill"
+              [class.pending-count-pill--full]="pending.count >= pending.max"
+              [title]="'Pending sessions: ' + pending.count + ' of ' + pending.max + ' used'"
+              aria-live="polite"
+            >
+              {{ pending.count }}/{{ pending.max }} pending
+            </span>
+          }
           <span class="mode-index">A</span>
           <span class="mode-title">Share upload link</span>
           <span class="mode-desc">
@@ -237,10 +247,17 @@
       <p *ngIf="errorMessage" class="error-message">{{ errorMessage }}</p>
     }
 
+    @if (sessionId && waitingUpload() && (sessionType() === 'live' ||
+      isSoloRecording())) {
+      <app-replay-preparation [sessionId]="sessionId" [coach]="true"
+        (modeChange)="replaySource.set($event)" />
+    }
+
     @if (
       sessionId &&
       waitingUpload() &&
-      ((isSoloRecording() && soloEntry() === 'coach-upload') ||
+      (sessionType() === 'live' && !replaySource() ||
+       (isSoloRecording() && !replaySource() && soloEntry() === 'coach-upload') ||
         (isTeamReview() && teamEntry() === 'pc-upload' && !teamReadyToProceed()))
     ) {
       <div class="solo-upload-block">
@@ -250,7 +267,7 @@
             After upload, accepted teammates get an in-app join invite. Then proceed into the review.
           } @else if (isTeamReview()) {
             After upload you’ll get a shareable link for up to 5 players, then proceed into the review.
-          } @else {
+          } @else if (isSoloRecording()) {
             This solo session has no player yet. After upload you’ll enter the review workspace.
           }
         </p>
@@ -259,7 +276,7 @@
             #soloFileInput
             class="file-pick-native"
             type="file"
-            accept="video/*"
+            accept="video/mp4,.mp4"
             (change)="onSoloFileSelected($event)"
             [disabled]="uploadingSolo()"
             tabindex="-1"
@@ -471,6 +488,12 @@
             </button>
           </div>
         </div>
+        @if (isStreamReview() && sessionId) {
+          <app-connected-students-invite
+            [sessionId]="sessionId"
+            [sessionType]="'stream_review'"
+          />
+        }
 
         <button
           type="button"
@@ -558,21 +581,50 @@
           </button>
         </div>
       </div>
+      @if (sessionId && sessionType() === 'live') {
+        <app-connected-students-invite
+          [sessionId]="sessionId"
+          [sessionType]="'live'"
+        />
+      }
 
       <p *ngIf="isSoloRecording()" class="confirm-message">
+        @if (session()?.student_upload_requested === true) {
+          Press Done once you've shared the link.
+        }
         You can leave this page or close the website. Once your student finishes uploading, the
         session will appear under Ready on the Sessions page in your workspace. If you stay on this
         page, your review will start automatically as soon as the upload completes.
       </p>
 
-      <button
-        *ngIf="isSoloRecording()"
-        type="button"
-        class="cta-button cta-button--ghost"
-        (click)="goToWorkspace()"
-      >
-        Workspace
-      </button>
+      @if (isSoloRecording() && session()?.student_upload_requested === true) {
+        <div class="share-session-actions">
+          <button
+            type="button"
+            class="cta-button"
+            [disabled]="confirmingShare() || cancelingShareSession()"
+            (click)="doneWithShareLink()"
+          >
+            {{ confirmingShare() ? 'Confirming…' : 'Done' }}
+          </button>
+          <button
+            type="button"
+            class="cta-button cta-button--destructive"
+            [disabled]="confirmingShare() || cancelingShareSession()"
+            (click)="requestCancelShareLink()"
+          >
+            {{ cancelingShareSession() ? 'Canceling…' : 'Cancel session' }}
+          </button>
+        </div>
+      } @else if (isSoloRecording()) {
+        <button
+          type="button"
+          class="cta-button cta-button--ghost"
+          (click)="goToWorkspace()"
+        >
+          Workspace
+        </button>
+      }
 
       <div class="waiting-block">
         <div class="status-row">
@@ -584,6 +636,53 @@
       </div>
 
       <p *ngIf="errorMessage" class="error-message">{{ errorMessage }}</p>
+      @if (cancelShareError() && !showCancelShareConfirmation()) {
+        <p class="error-message" role="alert">{{ cancelShareError() }}</p>
+      }
+
+      @if (
+        isSoloRecording() &&
+        session()?.student_upload_requested === true &&
+        showCancelShareConfirmation()
+      ) {
+        <div
+          class="share-cancel-overlay"
+          role="presentation"
+          (click)="closeCancelShareConfirmation()"
+        >
+          <div
+            class="share-cancel-dialog hud-frame"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="share-cancel-title"
+            (click)="$event.stopPropagation()"
+          >
+            <p id="share-cancel-title" class="share-cancel-title">Cancel this session?</p>
+            <p class="share-cancel-desc">The upload link will stop working.</p>
+            @if (cancelShareError()) {
+              <p class="error-message" role="alert">{{ cancelShareError() }}</p>
+            }
+            <div class="share-cancel-actions">
+              <button
+                type="button"
+                class="cta-button cta-button--destructive"
+                [disabled]="cancelingShareSession()"
+                (click)="cancelConfirmedShareLink()"
+              >
+                {{ cancelingShareSession() ? 'Canceling…' : 'Yes, cancel session' }}
+              </button>
+              <button
+                type="button"
+                class="cta-button cta-button--ghost"
+                [disabled]="cancelingShareSession()"
+                (click)="closeCancelShareConfirmation()"
+              >
+                Keep session
+              </button>
+            </div>
+          </div>
+        </div>
+      }
     }
 
     <ng-container *ngIf="sessionId && awaitingAccept()">
@@ -624,6 +723,13 @@
           </div>
         </dl>
 
+        @if (sessionId && sessionType() === 'live') {
+          <app-connected-students-invite [sessionId]="sessionId" [sessionType]="'live'" />
+          <button type="button" class="cta-button cta-button--ghost" (click)="copyLink(shareLink)">
+            {{ copiedLink() === shareLink ? 'Copied' : 'Copy invitation link' }}
+          </button>
+        }
+
         <div class="quick-message-block">
           <p class="quick-label">Quick message to player</p>
           <div class="quick-actions">
@@ -649,7 +755,7 @@
               type="button"
               class="cta-button"
               (click)="acceptSession()"
-              [disabled]="deciding"
+              [disabled]="deciding || !session()?.video_url || !session()?.player_id"
             >
               {{ deciding ? 'Working…' : 'Start Session' }}
             </button>

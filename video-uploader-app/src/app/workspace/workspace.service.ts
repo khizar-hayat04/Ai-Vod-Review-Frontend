@@ -18,6 +18,7 @@ import {
   PlayerPersonalNote,
   PlayerTestimonial,
   WorkspaceCoach,
+  WorkspaceCoachConnectionPreview,
   WorkspaceCoachDetail,
   WorkspaceMistakeNote,
   WorkspaceExplanationNote,
@@ -26,11 +27,14 @@ import {
   WorkspaceStudent,
   WorkspaceStudentDetail,
   WorkspaceStudentSession,
+  StudentGameplaySubmission,
+  CoachReceivedGameplaySubmission,
 } from './workspace.model';
 import { SessionStatus, SessionType, SoloReviewState } from '../sessions/session.model';
 import { SessionNoteCategory } from '../sessions/session-notes.service';
 import { explanationDisplayTitle } from '../sessions/explanations.service';
 import { SessionProgressService } from '../sessions/session-progress.service';
+import { ResumableUploadService, ResumableUploadSession, ResumableUploadResult } from '../shared/resumable-upload.service';
 
 interface CoachReminderRow {
   id: string;
@@ -40,6 +44,18 @@ interface CoachReminderRow {
   note: string | null;
   created_at: string;
   updated_at: string;
+}
+
+interface GameplaySubmissionQueryRow {
+  id: string;
+  student_id: string;
+  coach_id: string;
+  gameplay_id: string;
+  filename: string;
+  duration_seconds: number | string | null;
+  submitted_at: string;
+  coach?: SessionListRow['coach'];
+  student?: SessionListRow['player'];
 }
 
 const REMINDERS_LOCAL_PREFIX = 'vod-coach-reminders:';
@@ -52,6 +68,7 @@ interface SessionListRow {
   status: SessionStatus;
   session_type?: string | null;
   duration_seconds?: number | string | null;
+  narration_video_url?: string | null;
   player?: { display_name: string | null } | { display_name: string | null }[] | null;
   coach?: { display_name: string | null } | { display_name: string | null }[] | null;
 }
@@ -64,6 +81,7 @@ interface PendingSoloSessionRow {
   video_url: string | null;
   video_uploaded_at: string | null;
   student_upload_requested: boolean | null;
+  link_shared_at: string | null;
   duration_seconds: number | string | null;
   review_state: SoloReviewState | null;
   player: { display_name: string | null } | { display_name: string | null }[] | null;
@@ -85,6 +103,13 @@ interface ExplanationQueryRow {
   session_id: string;
 }
 
+interface CoachStudentConnectionRow {
+  coach_id?: string;
+  student_id?: string;
+  coach?: SessionListRow['coach'];
+  student?: SessionListRow['player'];
+}
+
 /** Categories surfaced as their own workspace panel. */
 type PanelNoteCategory = Extract<SessionNoteCategory, 'mistake' | 'good_play'>;
 
@@ -98,6 +123,7 @@ export class WorkspaceService {
   private readonly supabase = inject(SupabaseService).client;
   private readonly http = inject(HttpClient);
   private readonly progress = inject(SessionProgressService);
+  private readonly resumableUploads = inject(ResumableUploadService);
 
   /**
    * Fuzzy-groups note texts server-side. `minCount` is the smallest group size
@@ -153,6 +179,22 @@ export class WorkspaceService {
 
     await this.mergeTeamReviewStudents(coachId, byPlayer);
 
+    const { data: connections, error: connectionsError } = await this.supabase
+      .from('coach_student_connections')
+      .select('student_id, student:profiles!student_id(display_name)')
+      .eq('coach_id', coachId);
+    if (connectionsError) throw connectionsError;
+
+    for (const connection of (connections ?? []) as CoachStudentConnectionRow[]) {
+      const playerId = connection.student_id;
+      if (!playerId || byPlayer.has(playerId)) continue;
+      byPlayer.set(playerId, {
+        displayName: this.pickDisplayName(connection.student) || 'Student',
+        sessionCount: 0,
+        lastSessionAt: '',
+      });
+    }
+
     const notes = await this.listNotesForCoach(coachId);
     const noteByPlayer = new Map(
       notes.map((n) => [n.player_id, (n.notes ?? '').toString()])
@@ -163,10 +205,79 @@ export class WorkspaceService {
         playerId,
         displayName: info.displayName,
         sessionCount: info.sessionCount,
-        lastSessionAt: info.lastSessionAt,
+        lastSessionAt: info.lastSessionAt || null,
         noteBody: noteByPlayer.get(playerId) ?? '',
       }))
-      .sort((a, b) => b.lastSessionAt.localeCompare(a.lastSessionAt));
+      .sort((a, b) =>
+        (b.lastSessionAt ?? '').localeCompare(a.lastSessionAt ?? '')
+      );
+  }
+
+  async createCoachConnectionCode(): Promise<{ code: string; expiresAt: string }> {
+    const { data, error } = await this.supabase.auth.getSession();
+    if (error) throw error;
+    const accessToken = data.session?.access_token;
+    if (!accessToken) throw new Error('You must be signed in as a coach to add a student.');
+
+    const result = await firstValueFrom(
+      this.http.post<{ code: string; expires_at: string }>(
+        `${API_BASE_URL}/coaches/connection-codes`,
+        {},
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      )
+    );
+    if (!result.code || !result.expires_at) {
+      throw new Error('The server returned an invalid connection code.');
+    }
+    return { code: result.code, expiresAt: result.expires_at };
+  }
+
+  async previewCoachConnectionCode(
+    code: string
+  ): Promise<WorkspaceCoachConnectionPreview> {
+    const result = await this.postStudentConnectionCode<{
+      coach?: {
+        id?: string;
+        display_name?: string;
+        username?: string | null;
+        avatar_url?: string | null;
+      };
+    }>('/students/connection-codes/preview', code);
+    const coach = result?.coach;
+    if (!coach?.id || !coach.display_name) {
+      throw new Error('The server returned an invalid coach profile.');
+    }
+    return {
+      coachId: coach.id,
+      displayName: coach.display_name,
+      username: coach.username ?? null,
+      avatarUrl: coach.avatar_url ?? null,
+    };
+  }
+
+  async redeemCoachConnectionCode(code: string): Promise<void> {
+    const result = await this.postStudentConnectionCode<{ connected?: boolean }>(
+      '/students/connection-codes/redeem',
+      code
+    );
+    if (result?.connected !== true) {
+      throw new Error('The server did not confirm the coach connection.');
+    }
+  }
+
+  private async postStudentConnectionCode<T>(path: string, code: string): Promise<T> {
+    const { data, error } = await this.supabase.auth.getSession();
+    if (error) throw error;
+    const accessToken = data.session?.access_token;
+    if (!accessToken) throw new Error('You must be signed in as a student to add a coach.');
+
+    return firstValueFrom(
+      this.http.post<T>(
+        `${API_BASE_URL}${path}`,
+        { code },
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      )
+    );
   }
 
   async listPendingSoloSessions(
@@ -175,7 +286,7 @@ export class WorkspaceService {
     const { data, error } = await this.supabase
       .from('sessions')
       .select(
-        'id, player_id, created_at, status, video_url, video_uploaded_at, student_upload_requested, duration_seconds, review_state, player:profiles!player_id(display_name)'
+        'id, player_id, created_at, status, video_url, video_uploaded_at, student_upload_requested, link_shared_at, duration_seconds, review_state, player:profiles!player_id(display_name)'
       )
       .eq('coach_id', coachId)
       .eq('session_type', 'solo_recording')
@@ -200,6 +311,7 @@ export class WorkspaceService {
       const hasVideo = !!row.video_url?.trim();
       if (
         row.status === 'uploading' &&
+        !!row.link_shared_at &&
         !hasVideo &&
         row.player_id === null &&
         row.video_uploaded_at === null
@@ -232,6 +344,39 @@ export class WorkspaceService {
     );
   }
 
+  async cancelReadySoloSession(sessionId: string, reason: string): Promise<boolean> {
+    const { data, error } = await this.supabase.auth.getSession();
+    if (error) throw error;
+    const accessToken = data.session?.access_token;
+    if (!accessToken) throw new Error('You must be signed in to cancel this session.');
+
+    const result = await firstValueFrom(
+      this.http.request<{ notified?: boolean }>(
+        'DELETE',
+        `${API_BASE_URL}/sessions/${encodeURIComponent(sessionId)}/cancel`,
+        {
+          body: { reason: reason.trim() },
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      )
+    );
+    return result.notified === true;
+  }
+
+  async dismissExpiredReadySoloSession(sessionId: string): Promise<void> {
+    const { data, error } = await this.supabase.auth.getSession();
+    if (error) throw error;
+    const accessToken = data.session?.access_token;
+    if (!accessToken) throw new Error('You must be signed in to dismiss this session.');
+
+    await firstValueFrom(
+      this.http.delete(
+        `${API_BASE_URL}/sessions/${encodeURIComponent(sessionId)}/dismiss-expired-ready`,
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      )
+    );
+  }
+
   subscribeToPendingSoloSessions(
     coachId: string,
     onChange: () => void,
@@ -246,6 +391,28 @@ export class WorkspaceService {
           schema: 'public',
           table: 'sessions',
           filter: `coach_id=eq.${coachId}`,
+        },
+        () => onChange()
+      )
+      .subscribe();
+  }
+
+  subscribeToCoachStudentConnections(
+    userId: string,
+    role: 'coach' | 'player',
+    onChange: () => void,
+    subscriber = 'workspace'
+  ): RealtimeChannel {
+    const column = role === 'coach' ? 'coach_id' : 'student_id';
+    return this.supabase
+      .channel(`coach-student-connections:${role}:${subscriber}:${userId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'coach_student_connections',
+          filter: `${column}=eq.${userId}`,
         },
         () => onChange()
       )
@@ -285,6 +452,7 @@ export class WorkspaceService {
     type PageRow = SessionListRow & {
       uploaded_at?: string | null;
       review_state?: SoloReviewState | null;
+      narration_video_url?: string | null;
       team_id?: string | null;
       team?: { team_name: string | null } | { team_name: string | null }[] | null;
     };
@@ -295,7 +463,7 @@ export class WorkspaceService {
       this.supabase
         .from('sessions')
         .select(
-          'id, player_id, created_at, uploaded_at, status, session_type, duration_seconds, review_state, team_id, player:profiles!player_id(display_name), team:teams!team_id(team_name)'
+          'id, player_id, created_at, uploaded_at, status, session_type, duration_seconds, review_state, narration_video_url, team_id, player:profiles!player_id(display_name), team:teams!team_id(team_name)'
         )
         .eq('coach_id', coachId)
         .eq('hidden_from_coach', false)
@@ -326,13 +494,22 @@ export class WorkspaceService {
         const deadline = state?.pauseExpiresAt ? Date.parse(state.pauseExpiresAt) : NaN;
         return state?.pauseUsed === true &&
           state.sessionPaused === true &&
+          !!state.continueLaterSavedAt &&
+          !!row.narration_video_url?.trim() &&
+          !state.continuedTo &&
           !state.endedAt &&
           Number.isFinite(deadline) &&
           deadline > Date.now();
       })
-      .map((row) => this.mapCoachWorkspaceSession(row))
-      .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))
-      .slice(0, 1);
+      .map((row) => ({
+        ...this.mapCoachWorkspaceSession(row),
+        playerName: this.pickDisplayName(row.player) ?? '',
+        partNumber: row.review_state?.partNumber ?? 1,
+      }))
+      .sort(
+        (a, b) =>
+          Date.parse(a.pauseExpiresAt ?? '') - Date.parse(b.pauseExpiresAt ?? '')
+      );
 
     const recentSessions = ((recentResponse.data ?? []) as PageRow[])
       .map((row) => this.mapCoachWorkspaceSession(row));
@@ -346,6 +523,17 @@ export class WorkspaceService {
       recentPage: currentPage,
       recentPageSize: RECENT_SESSION_PAGE_SIZE,
     };
+  }
+
+  async continueSavedSoloSession(sessionId: string): Promise<string> {
+    const { data, error } = await this.supabase.rpc('continue_saved_solo_record_session', {
+      p_session_id: sessionId,
+    });
+    if (error) throw error;
+    if (typeof data !== 'string' || !data) {
+      throw new Error('Continuation did not return a session id.');
+    }
+    return data;
   }
 
   async getCoachSessionStatistics(
@@ -407,6 +595,7 @@ export class WorkspaceService {
       sessionType,
       createdAt: row.created_at,
       lastActivityAt,
+      pausedAt: reviewState?.pausedAt ?? null,
       durationSeconds,
       pauseExpiresAt: reviewState?.sessionPaused ? reviewState.pauseExpiresAt ?? null : null,
       canResume: reviewState?.pauseUsed === true && reviewState.sessionPaused === true,
@@ -432,12 +621,23 @@ export class WorkspaceService {
     const oneToOne = (sessionRows ?? []) as SessionListRow[];
     const teamRows = await this.listTeamSessionsForPair(coachId, playerId, 'coach');
     const rows = this.mergeSessionRows([...oneToOne, ...teamRows]);
-    if (rows.length === 0) return null;
+    const { data: connectionRows, error: connectionError } = await this.supabase
+      .from('coach_student_connections')
+      .select('student_id, student:profiles!student_id(display_name)')
+      .eq('coach_id', coachId)
+      .eq('student_id', playerId)
+      .limit(1);
+    if (connectionError) throw connectionError;
+    const connection = (connectionRows ?? [])[0] as CoachStudentConnectionRow | undefined;
+    if (rows.length === 0 && !connection) return null;
 
-    const sessions = await this.buildSessionsWithMistakes(rows, undefined, playerId);
+    const sessions = rows.length
+      ? await this.buildSessionsWithMistakes(rows, undefined, playerId)
+      : [];
     const mistakeCount = sessions.reduce((sum, s) => sum + s.mistakes.length, 0);
     const displayName =
       this.pickDisplayName(oneToOne[0]?.player) ||
+      this.pickDisplayName(connection?.student) ||
       (await this.lookupDisplayName(playerId)) ||
       'Student';
 
@@ -633,14 +833,165 @@ export class WorkspaceService {
 
     await this.mergeTeamReviewCoaches(playerId, byCoach);
 
+    const { data: connections, error: connectionsError } = await this.supabase
+      .from('coach_student_connections')
+      .select('coach_id, coach:profiles!coach_id(display_name)')
+      .eq('student_id', playerId);
+    if (connectionsError) throw connectionsError;
+
+    for (const connection of (connections ?? []) as CoachStudentConnectionRow[]) {
+      const coachId = connection.coach_id;
+      if (!coachId || byCoach.has(coachId)) continue;
+      byCoach.set(coachId, {
+        displayName: this.pickDisplayName(connection.coach) || 'Coach',
+        sessionCount: 0,
+        lastSessionAt: '',
+      });
+    }
+
     return [...byCoach.entries()]
       .map(([coachId, info]) => ({
         coachId,
         displayName: info.displayName,
         sessionCount: info.sessionCount,
-        lastSessionAt: info.lastSessionAt,
+        lastSessionAt: info.lastSessionAt || null,
       }))
-      .sort((a, b) => b.lastSessionAt.localeCompare(a.lastSessionAt));
+      .sort((a, b) =>
+        (b.lastSessionAt ?? '').localeCompare(a.lastSessionAt ?? '')
+      );
+  }
+
+  async listStudentGameplaySubmissions(
+    studentId: string
+  ): Promise<StudentGameplaySubmission[]> {
+    const { data, error } = await this.supabase
+      .from('gameplay_submissions')
+      .select(
+        'id, student_id, coach_id, gameplay_id, filename, duration_seconds, submitted_at, coach:profiles!coach_id(display_name)'
+      )
+      .eq('student_id', studentId)
+      .order('submitted_at', { ascending: false });
+    if (error) throw error;
+
+    return ((data ?? []) as GameplaySubmissionQueryRow[]).map((row) => ({
+      submissionId: row.id,
+      coachId: row.coach_id,
+      coachName: this.pickDisplayName(row.coach) || 'Coach',
+      gameplayId: row.gameplay_id,
+      filename: row.filename,
+      submittedAt: row.submitted_at,
+    }));
+  }
+
+  async listReceivedGameplaySubmissions(
+    coachId: string
+  ): Promise<CoachReceivedGameplaySubmission[]> {
+    const { data, error } = await this.supabase
+      .from('gameplay_submissions')
+      .select(
+        'id, student_id, coach_id, gameplay_id, filename, duration_seconds, submitted_at, student:profiles!student_id(display_name)'
+      )
+      .eq('coach_id', coachId)
+      .order('submitted_at', { ascending: false });
+    if (error) throw error;
+
+    return ((data ?? []) as GameplaySubmissionQueryRow[]).map((row) => ({
+      submissionId: row.id,
+      studentId: row.student_id,
+      studentName: this.pickDisplayName(row.student) || 'Student',
+      filename: row.filename,
+      durationSeconds: row.duration_seconds == null ? null : Number(row.duration_seconds),
+      submittedAt: row.submitted_at,
+    }));
+  }
+
+  async createGameplaySubmissionUpload(args: {
+    uploadRef: string;
+    coachIds: string[];
+    gameplayId: string;
+    relativePath: string;
+    file: File;
+    lastModified: number;
+    durationSeconds: number | null;
+    onProgress?: (percent: number) => void;
+  }): Promise<ResumableUploadSession> {
+    const accessToken = await this.requireStudentAccessToken();
+    const uploadRef = args.uploadRef;
+    return this.resumableUploads.createSession({
+      apiBaseUrl: API_BASE_URL,
+      sessionId: uploadRef,
+      resourcePath: `/gameplay-r2-uploads/${uploadRef}`,
+      file: args.file,
+      authorizationToken: accessToken,
+      directMultipart: true,
+      onProgress: args.onProgress,
+      initBody: {
+        coach_ids: args.coachIds,
+        gameplay_id: args.gameplayId,
+        source_path: args.relativePath,
+        last_modified: args.lastModified,
+        duration_seconds: args.durationSeconds,
+      },
+    });
+  }
+
+  async linkExistingGameplaySubmission(
+    coachId: string,
+    gameplayId: string
+  ): Promise<Pick<ResumableUploadResult, 'submission_id' | 'submitted_at'>> {
+    const accessToken = await this.requireStudentAccessToken();
+    return firstValueFrom(
+      this.http.post<Pick<ResumableUploadResult, 'submission_id' | 'submitted_at'>>(
+        `${API_BASE_URL}/students/gameplay-submissions/link`,
+        { coach_id: coachId, gameplay_id: gameplayId },
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      )
+    );
+  }
+
+  async openGameplaySubmissionReview(submissionId: string): Promise<string> {
+    const accessToken = await this.requireStudentAccessTokenForCoach();
+    const response = await firstValueFrom(this.http.post<{ session_id: string }>(
+      `${API_BASE_URL}/gameplay-submissions/${encodeURIComponent(submissionId)}/review-session`,
+      {},
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    ));
+    return response.session_id;
+  }
+
+  subscribeToReceivedGameplaySubmissions(
+    coachId: string,
+    onChange: () => void
+  ): RealtimeChannel {
+    return this.supabase
+      .channel(`coach-gameplay-submissions:${coachId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'gameplay_submissions',
+          filter: `coach_id=eq.${coachId}`,
+        },
+        onChange
+      )
+      .subscribe();
+  }
+
+  private async requireStudentAccessToken(): Promise<string> {
+    const { data, error } = await this.supabase.auth.getSession();
+    if (error) throw error;
+    const accessToken = data.session?.access_token;
+    if (!accessToken) throw new Error('You must be signed in as a student to send gameplay.');
+    return accessToken;
+  }
+
+  private async requireStudentAccessTokenForCoach(): Promise<string> {
+    const { data, error } = await this.supabase.auth.getSession();
+    if (error) throw error;
+    const accessToken = data.session?.access_token;
+    if (!accessToken) throw new Error('You must be signed in to review gameplay.');
+    return accessToken;
   }
 
   /**
@@ -697,15 +1048,26 @@ export class WorkspaceService {
     const oneToOne = (sessionRows ?? []) as SessionListRow[];
     const teamRows = await this.listTeamSessionsForPair(coachId, playerId, 'player');
     const rows = this.mergeSessionRows([...oneToOne, ...teamRows]);
-    if (rows.length === 0) return null;
+    const { data: connectionRows, error: connectionError } = await this.supabase
+      .from('coach_student_connections')
+      .select('coach_id, coach:profiles!coach_id(display_name)')
+      .eq('coach_id', coachId)
+      .eq('student_id', playerId)
+      .limit(1);
+    if (connectionError) throw connectionError;
+    const connection = (connectionRows ?? [])[0] as CoachStudentConnectionRow | undefined;
+    if (rows.length === 0 && !connection) return null;
 
-    const sessions = await this.buildSessionsWithMistakes(rows, playerId, playerId);
+    const sessions = rows.length
+      ? await this.buildSessionsWithMistakes(rows, playerId, playerId)
+      : [];
     const mistakeCount = sessions.reduce((sum, s) => sum + s.mistakes.length, 0);
     const goodPlayCount = sessions.reduce((sum, s) => sum + s.goodPlays.length, 0);
     const trainingSeconds = sessions.reduce((sum, s) => sum + (s.durationSeconds ?? 0), 0);
     const displayName =
       this.pickDisplayName(oneToOne[0]?.coach) ||
       this.pickDisplayName(rows[0]?.coach) ||
+      this.pickDisplayName(connection?.coach) ||
       'Coach';
 
     return {

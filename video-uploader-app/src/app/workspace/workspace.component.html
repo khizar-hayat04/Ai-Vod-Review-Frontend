@@ -15,72 +15,131 @@
       </p>
       <a routerLink="/host" class="cta-button">Go to Host</a>
     </section>
-  } @else {
-    <div class="student-grid">
-      @for (student of students(); track student.playerId) {
-        <article class="student-bubble hud-frame">
-          <a
-            class="bubble-main"
-            [routerLink]="['/workspace/students', student.playerId]"
-          >
-            <span class="avatar" aria-hidden="true">{{ initial(student.displayName) }}</span>
-            <div class="bubble-copy">
-              <h2 class="student-name">{{ student.displayName }}</h2>
-              <p class="meta">{{ sessionCountLabel(student.sessionCount) }}</p>
-              <p class="meta muted">{{ lastSessionLabel(student.lastSessionAt) }}</p>
-            </div>
-          </a>
-
-          <button
-            type="button"
-            class="notes-toggle"
-            [class.is-open]="isNotesOpen(student.playerId)"
-            [class.has-note]="!!(noteDrafts()[student.playerId] || '').trim()"
-            (click)="toggleNotes(student.playerId, $event)"
-            [attr.aria-expanded]="isNotesOpen(student.playerId)"
-            [attr.aria-label]="'Private notes for ' + student.displayName"
-            title="Private notes"
-          >
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-              <path d="M4 4h12a2 2 0 0 1 2 2v14l-4-2.5L10 20l-4-2.5L2 20V6a2 2 0 0 1 2-2z"/>
-              <path d="M7 9h8M7 13h5"/>
-            </svg>
-          </button>
-
-          @if (isNotesOpen(student.playerId)) {
-            <div class="notes-panel" (click)="$event.stopPropagation()">
-              <label class="notes-label" [attr.for]="'note-' + student.playerId">
-                Private notes
-              </label>
-              <textarea
-                [id]="'note-' + student.playerId"
-                class="notes-input"
-                rows="4"
-                [ngModel]="noteDrafts()[student.playerId] || ''"
-                (ngModelChange)="onNoteDraft(student.playerId, $event)"
-                (blur)="saveNote(student.playerId)"
-                placeholder="Only you can see these notes…"
-              ></textarea>
-              <div class="notes-actions">
-                <button
-                  type="button"
-                  class="save-btn"
-                  [disabled]="!!noteSaving()[student.playerId]"
-                  (click)="saveNote(student.playerId, $event)"
-                >
-                  {{ noteSaving()[student.playerId] ? 'Saving…' : 'Save' }}
-                </button>
-                @if (noteSaved()[student.playerId]) {
-                  <span class="save-status">Saved</span>
-                }
-                @if (noteErrors()[student.playerId]; as err) {
-                  <span class="save-error">{{ err }}</span>
-                }
-              </div>
-            </div>
-          }
-        </article>
-      }
-    </div>
   }
+
+  <div class="student-grid">
+    @for (student of students(); track student.playerId) {
+      <article class="student-bubble hud-frame">
+        <a
+          class="bubble-main"
+          [routerLink]="['/workspace/students', student.playerId]"
+        >
+          <span class="avatar" aria-hidden="true">{{ initial(student.displayName) }}</span>
+          <div class="bubble-copy">
+            <h2 class="student-name">{{ student.displayName }}</h2>
+            <p class="meta">{{ sessionCountLabel(student.sessionCount) }}</p>
+            <p class="meta muted">{{ lastSessionLabel(student.lastSessionAt) }}</p>
+          </div>
+        </a>
+
+        <button
+          type="button"
+          class="notes-toggle"
+          [class.is-open]="isNotesOpen(student.playerId)"
+          [class.has-note]="!!(noteDrafts()[student.playerId] || '').trim()"
+          (click)="toggleNotes(student.playerId, $event)"
+          [attr.aria-expanded]="isNotesOpen(student.playerId)"
+          [attr.aria-label]="'Private notes for ' + student.displayName"
+          title="Private notes"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M4 4h12a2 2 0 0 1 2 2v14l-4-2.5L10 20l-4-2.5L2 20V6a2 2 0 0 1 2-2z"/>
+            <path d="M7 9h8M7 13h5"/>
+          </svg>
+        </button>
+
+        @if (isNotesOpen(student.playerId)) {
+          <div class="notes-panel" (click)="$event.stopPropagation()">
+            <label class="notes-label" [attr.for]="'note-' + student.playerId">
+              Private notes
+            </label>
+            <textarea
+              [id]="'note-' + student.playerId"
+              class="notes-input"
+              rows="4"
+              [ngModel]="noteDrafts()[student.playerId] || ''"
+              (ngModelChange)="onNoteDraft(student.playerId, $event)"
+              (blur)="saveNote(student.playerId)"
+              placeholder="Only you can see these notes…"
+            ></textarea>
+            <div class="notes-actions">
+              <button
+                type="button"
+                class="save-btn"
+                [disabled]="!!noteSaving()[student.playerId]"
+                (click)="saveNote(student.playerId, $event)"
+              >
+                {{ noteSaving()[student.playerId] ? 'Saving…' : 'Save' }}
+              </button>
+              @if (noteSaved()[student.playerId]) {
+                <span class="save-status">Saved</span>
+              }
+              @if (noteErrors()[student.playerId]; as err) {
+                <span class="save-error">{{ err }}</span>
+              }
+            </div>
+          </div>
+        }
+      </article>
+    }
+
+    <button
+      type="button"
+      class="student-bubble add-student-card"
+      (click)="openAddStudent()"
+      [disabled]="connectionCodeCreating()"
+      aria-label="Add Student"
+    >
+      <span class="add-student-plus" aria-hidden="true">+</span>
+      <span class="add-student-label">{{ connectionCodeCreating() ? 'Generating…' : 'Add Student' }}</span>
+    </button>
+  </div>
+}
+
+@if (connectionCodeModalOpen()) {
+  <div class="connection-modal-backdrop" (click)="closeConnectionCodeModal()">
+    <section
+      class="connection-modal hud-frame"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="connection-code-title"
+      (click)="$event.stopPropagation()"
+    >
+      <header class="connection-modal-header">
+        <div>
+          <p class="connection-modal-eyebrow">Coach Workspace</p>
+          <h2 id="connection-code-title">Add Student</h2>
+        </div>
+        <button
+          type="button"
+          class="connection-modal-close"
+          aria-label="Close"
+          (click)="closeConnectionCodeModal()"
+        >
+          ×
+        </button>
+      </header>
+
+      @if (connectionCodeCreating()) {
+        <p class="connection-code-status">Generating a secure connection code…</p>
+      } @else if (connectionCodeError()) {
+        <p class="connection-code-error" role="alert">{{ connectionCodeError() }}</p>
+        <button type="button" class="cta-button" (click)="generateConnectionCode()">
+          Try again
+        </button>
+      } @else if (connectionCode(); as code) {
+        <p class="connection-code-description">
+          Share this single-use code with your student. It expires 24 hours after creation.
+        </p>
+        <code class="connection-code">{{ code.code }}</code>
+        <button type="button" class="cta-button copy-code-button" (click)="copyConnectionCode()">
+          {{ connectionCodeCopied() ? 'Copied' : 'Copy Code' }}
+        </button>
+        <p class="connection-code-expiry">Expires {{ formatConnectionCodeExpiry(code.expiresAt) }}</p>
+        @if (connectionCodeCopyError()) {
+          <p class="connection-code-error" role="alert">{{ connectionCodeCopyError() }}</p>
+        }
+      }
+    </section>
+  </div>
 }

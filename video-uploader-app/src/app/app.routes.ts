@@ -22,10 +22,12 @@ import { MyCoachesComponent } from './my-coaches/my-coaches.component';
 import { MyCoachesCoachComponent } from './my-coaches/my-coaches-coach.component';
 import { PlayerNotesComponent } from './workspace/player-notes.component';
 import { PlayerWatchLaterComponent } from './workspace/player-watch-later.component';
+import { PlayerGameplaysComponent } from './workspace/player-gameplays.component';
 import { PlayerProfilePageComponent } from './workspace/player-profile-page.component';
 import { SoloWaitingComponent } from './session/solo-waiting.component';
 import { SessionEditorPageComponent } from './session/session-editor-page.component';
 import { SettingsComponent } from './settings/settings.component';
+import { WorkspaceNotificationsComponent } from './notifications/workspace-notifications.component';
 import { ProfileHubComponent } from './profile/profile-hub.component';
 import { PublicProfileComponent } from './profile/public-profile.component';
 import { PublicCoachProfileComponent } from './coaches/public-coach-profile.component';
@@ -61,6 +63,11 @@ export const routes: Routes = [
         path: 'sessions',
         component: WorkspaceSessionsComponent,
         canActivate: [coachGuard],
+      },
+      {
+        path: 'notifications',
+        component: WorkspaceNotificationsComponent,
+        canActivate: [authGuard],
       },
       {
         path: 'calendar',
@@ -101,6 +108,11 @@ export const routes: Routes = [
       {
         path: 'watch-later',
         component: PlayerWatchLaterComponent,
+        canActivate: [playerGuard],
+      },
+      {
+        path: 'gameplays',
+        component: PlayerGameplaysComponent,
         canActivate: [playerGuard],
       },
       {

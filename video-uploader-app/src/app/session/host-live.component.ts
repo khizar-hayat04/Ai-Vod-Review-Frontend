@@ -32,6 +32,7 @@ import {
 } from './stream-review-feed.service';
 import { AppHeaderComponent } from '../shared/app-header/app-header.component';
 import { SessionPresenceRosterComponent } from './session-presence-roster.component';
+import { ConnectedStudentsInviteComponent } from './connected-students-invite.component';
 import { SessionEndSummary, formatSessionElapsed } from './session-timer';
 import { SoloNarrationService } from './solo-narration.service';
 import { SoloReviewStateService } from './solo-review-state.service';
@@ -46,6 +47,7 @@ import { SoloReviewStateService } from './solo-review-state.service';
     VideoReviewComponent,
     AppHeaderComponent,
     SessionPresenceRosterComponent,
+    ConnectedStudentsInviteComponent,
   ],
   template: `
     <div
@@ -174,7 +176,12 @@ import { SoloReviewStateService } from './solo-review-state.service';
         <section class="state-panel hud-frame">
           <p class="state-title">Unable to open session</p>
           <p class="state-desc">{{ errorMessage() }}</p>
-          <a routerLink="/host" class="btn-primary">Back to Host</a>
+          <a
+            [routerLink]="sessionExpired() ? ['/workspace/sessions'] : ['/host']"
+            class="btn-primary"
+          >
+            {{ sessionExpired() ? 'Back to Sessions' : 'Back to Host' }}
+          </a>
         </section>
       } @else if (sessionSummary(); as summary) {
         <section class="state-panel hud-frame summary-panel" role="dialog" aria-labelledby="summary-title">
@@ -387,6 +394,12 @@ import { SoloReviewStateService } from './solo-review-state.service';
                 {{ copied() ? 'Copied' : 'Copy link' }}
               </button>
             </div>
+            @if (sessionId) {
+              <app-connected-students-invite
+                [sessionId]="sessionId"
+                [sessionType]="'recorded'"
+              />
+            }
             <div class="confirm-actions">
               <button type="button" class="btn-end" (click)="closeShareLinkModal()">Close</button>
               <button type="button" class="btn-primary" (click)="dismissSummary(true)">Dismiss</button>
@@ -397,7 +410,7 @@ import { SoloReviewStateService } from './solo-review-state.service';
 
       <!-- Pause Session confirmation modal -->
       @if (confirmPause()) {
-        <div class="modal-backdrop session-confirm-overlay" role="presentation" (click)="cancelPauseSoloSession()">
+        <div class="modal-backdrop session-confirm-overlay" role="presentation">
           <div
             class="session-confirm-dialog hud-frame"
             role="alertdialog"
@@ -405,44 +418,31 @@ import { SoloReviewStateService } from './solo-review-state.service';
             aria-labelledby="pause-confirm-title"
             (click)="$event.stopPropagation()"
           >
-            <p id="pause-confirm-title" class="confirm-title">
-              {{ pauseCommitted() ? 'Session paused' : 'Pause this recorded session?' }}
+            <p id="pause-confirm-title" class="confirm-title">SESSION IS PAUSED</p>
+            <p class="confirm-desc">
+              Resume when ready, or save Part 1 to continue later from your Sessions page.
             </p>
-            @if (pauseCommitted()) {
-              <p class="confirm-desc">
-                This session is paused for 24 hours. Its one-time pause has been used.
-              </p>
-              <div class="confirm-actions">
-                <button type="button" class="btn-end" routerLink="/workspace/sessions">
-                  Go to Sessions
-                </button>
-              </div>
-            } @else {
-              <p class="confirm-desc">
-                You can only pause this recorded session once. After you resume it, you will not be able to pause it again.
-              </p>
-              @if (pauseError()) {
-                <p class="voice-error">{{ pauseError() }}</p>
-              }
-              <div class="confirm-actions">
-                <button
-                  type="button"
-                  class="btn-end"
-                  (click)="confirmPauseSoloSession()"
-                  [disabled]="pauseSaving()"
-                >
-                  {{ pauseSaving() ? 'Pausing…' : 'Confirm pause' }}
-                </button>
-                <button
-                  type="button"
-                  class="btn-cancel"
-                  (click)="cancelPauseSoloSession()"
-                  [disabled]="pauseSaving()"
-                >
-                  Cancel
-                </button>
-              </div>
+            @if (pauseError()) {
+              <p class="voice-error" role="alert">{{ pauseError() }}</p>
             }
+            <div class="confirm-actions single-tier">
+              <button
+                type="button"
+                class="btn-primary"
+                (click)="saveAndContinueLater()"
+                [disabled]="pauseSaving()"
+              >
+                {{ pauseSaving() ? 'Saving…' : 'Save and Continue Later' }}
+              </button>
+              <button
+                type="button"
+                class="btn-secondary"
+                (click)="resumeSession()"
+                [disabled]="pauseSaving()"
+              >
+                Resume Session
+              </button>
+            </div>
           </div>
         </div>
       }
@@ -571,7 +571,6 @@ export class HostLiveComponent implements OnInit, OnDestroy {
   readonly voiceError = signal<string | null>(null);
   readonly confirmPause = signal(false);
   readonly pauseSaving = signal(false);
-  readonly pauseCommitted = signal(false);
   readonly pauseError = signal<string | null>(null);
   readonly confirmEnd = signal(false);
   readonly confirmCancel = signal(false);
@@ -593,6 +592,7 @@ export class HostLiveComponent implements OnInit, OnDestroy {
   readonly kickBusy = signal(false);
   readonly moderationError = signal<string | null>(null);
   readonly elapsedSec = signal(0);
+  private readonly beforeUnloadSuppressed = signal(false);
   /** Live Session-timer seconds. Frozen while Pause Session is active. */
   readonly sessionElapsedSeconds = (): number => {
     const startedAt = this.timerStartedAt;
@@ -601,6 +601,7 @@ export class HostLiveComponent implements OnInit, OnDestroy {
   };
   readonly timerActive = signal(false);
   readonly sessionSummary = signal<SessionEndSummary | null>(null);
+  readonly sessionExpired = signal(false);
   readonly editDraft = signal<NonNullable<ReviewSession['edit_draft']>>({
     skip_ranges: [],
     text_overlays: [],
@@ -626,8 +627,31 @@ export class HostLiveComponent implements OnInit, OnDestroy {
 
   private timerStartedAt: number | null = null;
   private timerInterval: ReturnType<typeof setInterval> | null = null;
+  private pauseModalPlayback: {
+    wasPlaying: boolean;
+    currentTime: number;
+    playbackRate: number;
+  } | null = null;
   /** After summary dismiss: show share panel instead of navigating (solo, no player). */
   private pendingShareAfterSummary = false;
+  private beforeUnloadWarningActive = false;
+  private readonly onBeforeUnload = (event: BeforeUnloadEvent): void => {
+    event.preventDefault();
+    event.returnValue = '';
+  };
+
+  private readonly guardBeforeUnload = effect(() => {
+    const shouldWarn =
+      !this.beforeUnloadSuppressed() &&
+      this.isSolo() &&
+      (this.soloNarration.isRecording() ||
+        this.soloNarration.isPaused() ||
+        (this.session()?.review_state?.sessionPaused ?? false) ||
+        this.pauseSaving() ||
+        this.ending() ||
+        this.canceling());
+    untracked(() => this.setBeforeUnloadWarning(shouldWarn));
+  });
 
   /** Start the wall-clock when Daily voice connects (or solo session opens). */
   private readonly watchVoiceTimer = effect(() => {
@@ -731,8 +755,8 @@ export class HostLiveComponent implements OnInit, OnDestroy {
   });
 
   readonly playerReviewLink = computed(() => {
-    if (!this.sessionId || typeof window === 'undefined') return '';
-    return `${window.location.origin}/session/${this.sessionId}/watch`;
+    if (!this.sessionId) return '';
+    return this.sessions.playerReviewLink(this.sessionId);
   });
 
   /** Prevents double leave if End Session already tore down voice before navigate. */
@@ -748,6 +772,7 @@ export class HostLiveComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.setBeforeUnloadWarning(false);
     if (this.isSolo() && this.sessionId && !this.ending()) {
       this.soloReview.noteDuration(this.sessionId, this.sessionElapsedSeconds());
       void this.soloReview.flush();
@@ -822,6 +847,7 @@ export class HostLiveComponent implements OnInit, OnDestroy {
       await this.sessions.saveCoachingDuration(this.sessionId, summary.durationSec);
       const updated = await this.sessions.updateStatus(this.sessionId, 'reviewing');
       this.session.set(updated);
+      this.suppressBeforeUnloadWarning();
 
       if (!this.isSolo()) {
         await this.sessionSync.leave();
@@ -1114,6 +1140,7 @@ export class HostLiveComponent implements OnInit, OnDestroy {
     this.endError.set(null);
     try {
       await this.soloNarration.cancelSession(this.sessionId);
+      this.suppressBeforeUnloadWarning();
       void this.router.navigate(['/host']);
     } catch (err) {
       console.error('[host-live] cancel session error', err);
@@ -1130,57 +1157,151 @@ export class HostLiveComponent implements OnInit, OnDestroy {
       this.canceling() ||
       this.session()?.review_state?.pauseUsed
     ) return;
+    const video = this.videoReview?.getVideoElement();
+    const playback = this.soloReview.snapshot();
+    const pausePlayback = {
+      wasPlaying: video ? !video.paused : playback?.playing ?? false,
+      currentTime: video?.currentTime ?? playback?.currentTime ?? 0,
+      playbackRate: playback?.playbackRate ?? 1,
+    };
+    this.pauseModalPlayback = pausePlayback;
+    this.pauseSessionTimer();
+    this.persistSoloDuration();
+    if (video && !video.paused) video.pause();
+    if (this.sessionId) {
+      this.soloReview.noteTransport(
+        this.sessionId,
+        {
+          currentTime: pausePlayback.currentTime,
+          playing: false,
+          playbackRate: pausePlayback.playbackRate,
+        },
+        { prompt: true }
+      );
+    }
+    this.soloNarration.pause();
     this.pauseError.set(null);
-    this.pauseCommitted.set(false);
     this.confirmPause.set(true);
     this.cdr.markForCheck();
   }
 
-  cancelPauseSoloSession(): void {
-    if (this.pauseSaving() || this.pauseCommitted()) return;
+  async resumeSession(): Promise<void> {
+    if (this.pauseSaving()) return;
+    if (this.isSolo() && this.sessionId) {
+      try {
+        await this.soloReview.setSessionPaused(this.sessionId, false);
+        const reviewState = this.soloReview.snapshot();
+        if (reviewState) {
+          this.session.update((session) =>
+            session ? { ...session, review_state: reviewState } : session
+          );
+        }
+      } catch (err) {
+        console.error('[host-live] failed to persist solo session resume', err);
+        this.pauseError.set('Could not save the session resume. Please try again.');
+        return;
+      }
+    }
+    const playback = this.pauseModalPlayback;
+    this.soloNarration.resume();
     this.confirmPause.set(false);
     this.pauseError.set(null);
+    this.pauseModalPlayback = null;
+    this.resumeSessionTimer();
+
+    const video = this.videoReview?.getVideoElement();
+    if (video && playback?.wasPlaying && video.paused) {
+      try {
+        await video.play();
+      } catch (err) {
+        console.warn('[host-live] gameplay video could not resume after pause', err);
+      }
+    }
+    if (this.sessionId && playback) {
+      this.soloReview.noteTransport(
+        this.sessionId,
+        {
+          currentTime: video?.currentTime ?? playback.currentTime,
+          playing: !!video && !video.paused,
+          playbackRate: playback.playbackRate,
+        },
+        { prompt: true }
+      );
+    }
     this.cdr.markForCheck();
   }
 
-  async confirmPauseSoloSession(): Promise<void> {
+  async saveAndContinueLater(): Promise<void> {
     if (
       !this.sessionId ||
       !this.isSolo() ||
       this.pauseSaving() ||
       this.session()?.review_state?.pauseUsed
     ) return;
+    if (!this.soloNarration.isRecording()) {
+      this.pauseError.set('There is no active recording to save.');
+      return;
+    }
     this.pauseSaving.set(true);
     this.pauseError.set(null);
     this.pauseSessionTimer();
     this.persistSoloDuration();
     const video = this.videoReview?.getVideoElement();
     const savedPlayback = this.soloReview.snapshot();
-    const wasPlaying = savedPlayback?.playing ?? false;
+    const currentTime =
+      this.pauseModalPlayback?.currentTime ?? video?.currentTime ?? savedPlayback?.currentTime ?? 0;
+    const playbackRate = this.pauseModalPlayback?.playbackRate ?? savedPlayback?.playbackRate ?? 1;
     try {
+      if (!this.videoReview) throw new Error('The recording player is not available.');
       if (video && !video.paused) video.pause();
       this.soloReview.noteTransport(
         this.sessionId,
-        {
-          currentTime: video?.currentTime ?? savedPlayback?.currentTime ?? 0,
-          playing: wasPlaying,
-          playbackRate: savedPlayback?.playbackRate ?? 1,
-        },
+        { currentTime, playing: false, playbackRate },
         { prompt: true }
       );
+      await this.videoReview.finalizeSoloNarration(this.sessionId);
+      await this.soloReview.markContinueLaterSaved(this.sessionId);
       const state = await this.soloReview.pauseOnce(this.sessionId);
       this.session.update((session) => session ? { ...session, review_state: state } : session);
-      this.soloNarration.pause();
-      this.pauseCommitted.set(true);
+      this.confirmPause.set(false);
+      this.pauseModalPlayback = null;
     } catch (err) {
-      console.error('[host-live] one-time session pause failed', err);
-      this.pauseError.set(errorMessage(err, 'Could not pause this session.'));
-      if (wasPlaying && video?.paused) void video.play().catch(() => undefined);
-      this.resumeSessionTimer();
+      console.error('[host-live] save and continue later failed', err);
+      this.pauseError.set(errorMessage(err, 'Could not save this recording.'));
+      return;
     } finally {
       this.pauseSaving.set(false);
       this.cdr.markForCheck();
     }
+    this.suppressBeforeUnloadWarning();
+    try {
+      const navigated = await this.router.navigate(['/workspace/sessions'], {
+        state: { workspaceNotice: 'Part 1 saved. Continue it from Sessions within 48 hours.' },
+      });
+      if (!navigated) {
+        this.errorMessage.set('Part 1 was saved and paused, but Sessions could not be opened.');
+      }
+    } catch (err) {
+      console.error('[host-live] could not open Sessions after saving Part 1', err);
+      this.errorMessage.set('Part 1 was saved and paused, but Sessions could not be opened.');
+    }
+    this.cdr.markForCheck();
+  }
+
+  private setBeforeUnloadWarning(enabled: boolean): void {
+    if (enabled === this.beforeUnloadWarningActive) return;
+    this.beforeUnloadWarningActive = enabled;
+    if (typeof window === 'undefined') return;
+    if (enabled) {
+      window.addEventListener('beforeunload', this.onBeforeUnload);
+    } else {
+      window.removeEventListener('beforeunload', this.onBeforeUnload);
+    }
+  }
+
+  private suppressBeforeUnloadWarning(): void {
+    this.beforeUnloadSuppressed.set(true);
+    this.setBeforeUnloadWarning(false);
   }
 
   private async buildSessionSummary(sessionId: string): Promise<SessionEndSummary> {
@@ -1409,6 +1530,7 @@ export class HostLiveComponent implements OnInit, OnDestroy {
   private async loadSession(sessionId: string): Promise<void> {
     this.loading.set(true);
     this.errorMessage.set(null);
+    this.sessionExpired.set(false);
     try {
       const session = await this.sessions.getSession(sessionId);
       if (!session) {
@@ -1416,6 +1538,24 @@ export class HostLiveComponent implements OnInit, OnDestroy {
         return;
       }
       this.session.set(session);
+      const uploadTime = session.video_uploaded_at
+        ? Date.parse(session.video_uploaded_at)
+        : NaN;
+      if (
+        session.session_type === 'solo_recording' &&
+        session.status === 'live' &&
+        session.student_upload_requested === true &&
+        !!session.player_id &&
+        !!session.video_url?.trim() &&
+        Number.isFinite(uploadTime) &&
+        uploadTime + 48 * 60 * 60 * 1000 <= Date.now() &&
+        !session.review_state?.startedAt &&
+        !session.review_state?.endedAt
+      ) {
+        this.sessionExpired.set(true);
+        this.errorMessage.set('This session has expired.');
+        return;
+      }
       const historicalReview = this.route.snapshot.queryParamMap.get('history') === '1';
       const hasAttachedVideo = !!session.video_url || !!session.youtube_video_id;
       if (

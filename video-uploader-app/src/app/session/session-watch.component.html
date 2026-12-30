@@ -77,6 +77,13 @@
             #videoWrapper
             [class.is-stream-main]="isLiveStreamShell() && !isReviewing()"
           >
+            @if (!isReviewing() && voice.enabled) {
+              <app-voice-participant-overlay
+                [coachName]="voiceCoachName()"
+                [studentName]="voiceStudentName()"
+                [participants]="presentRoster()"
+              />
+            }
             @if (isLiveStreamShell() && !isReviewing() && !s.youtube_video_id && !s.video_url) {
               <!-- Selected coach/player share fills the main player (not PiP). -->
               <div class="video-wrapper is-stream-main">
@@ -132,7 +139,7 @@
               <div class="video-wrapper">
                 <video
                   #videoEl
-                  [src]="narrationReady() ? s.narration_video_url : s.video_url"
+                  [src]="narrationReady() ? s.narration_video_url : (s.video_url?.startsWith('r2://') ? null : s.video_url)"
                   [style.transform]="videoTransform"
                   preload="metadata"
                   playsinline

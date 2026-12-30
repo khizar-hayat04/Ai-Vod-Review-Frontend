@@ -12,13 +12,6 @@
     Session counts show past reviews. Click a day to add a reminder note.
   </p>
 
-  @if (localFallback()) {
-    <p class="fallback-note">
-      Reminders are saved on this device until you run
-      <code>supabase/coach_reminders.sql</code> in Supabase.
-    </p>
-  }
-
   @if (loading()) {
     <p class="status-line">Loading calendar…</p>
   } @else if (error()) {

@@ -97,4 +97,10 @@ export class AuthService {
     const current = this.user();
     if (current) await this.loadProfile(current.id);
   }
+
+  async getAccessToken(): Promise<string | null> {
+    const { data, error } = await this.supabase.auth.getSession();
+    if (error) throw error;
+    return data.session?.access_token ?? null;
+  }
 }

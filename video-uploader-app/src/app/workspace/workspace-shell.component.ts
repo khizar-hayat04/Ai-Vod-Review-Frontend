@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { AuthService } from '../auth/auth.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { AppHeaderComponent } from '../shared/app-header/app-header.component';
 import { WorkspaceService } from './workspace.service';
 
@@ -14,8 +15,10 @@ export type WorkspaceNavIcon =
   | 'trend'
   | 'coaches'
   | 'watch-later'
+  | 'gameplays'
   | 'profile'
-  | 'notes';
+  | 'notes'
+  | 'notifications';
 
 interface SidebarItem {
   label: string;
@@ -35,9 +38,11 @@ export class WorkspaceShellComponent implements OnInit, OnDestroy {
   private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
   private readonly workspace = inject(WorkspaceService);
+  private readonly notificationsApi = inject(NotificationsService);
 
   readonly accountMenuOpen = signal(false);
   readonly readySessionCount = signal(0);
+  readonly unreadNotificationCount = this.notificationsApi.unreadCount;
   private pendingSessionsChannel: RealtimeChannel | null = null;
   private readyCountVersion = 0;
 
@@ -73,6 +78,7 @@ export class WorkspaceShellComponent implements OnInit, OnDestroy {
   readonly coachNav: SidebarItem[] = [
     { label: 'Students', link: '/workspace/students', icon: 'users' },
     { label: 'Sessions', link: '/workspace/sessions', icon: 'sessions' },
+    { label: 'Notifications', link: '/workspace/notifications', icon: 'notifications' },
     { label: 'Calendar', link: '/workspace/calendar', icon: 'calendar' },
     { label: 'Teams', link: '/workspace/teams', icon: 'teams' },
     { label: 'Student Improvement', link: '/workspace/improvement', icon: 'trend' },
@@ -80,7 +86,9 @@ export class WorkspaceShellComponent implements OnInit, OnDestroy {
 
   readonly playerNav: SidebarItem[] = [
     { label: 'My Coaches', link: '/workspace/coaches', icon: 'coaches' },
+    { label: 'Notifications', link: '/workspace/notifications', icon: 'notifications' },
     { label: 'Watch Later', link: '/workspace/watch-later', icon: 'watch-later' },
+    { label: 'Gameplays', link: '/workspace/gameplays', icon: 'gameplays' },
     { label: 'My Teams', link: '/workspace/teams', icon: 'teams' },
     { label: 'Personal Notes', link: '/workspace/notes', icon: 'notes' },
   ];

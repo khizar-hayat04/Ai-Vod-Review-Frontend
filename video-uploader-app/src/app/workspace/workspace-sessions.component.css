@@ -11,6 +11,20 @@
   font-size: 0.8rem;
 }
 
+.workspace-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--accent-primary);
+  border-radius: 0.55rem;
+}
+
 .panel,
 .empty-panel {
   position: relative;
@@ -208,12 +222,66 @@
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
+.ready-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+}
+
+.ready-actions .cta-button,
+.ready-actions .discard-btn {
+  min-width: 5.75rem;
+  min-height: 2.45rem;
+  padding: 0.45rem 0.7rem;
+  font-size: 0.72rem;
+}
+
+.paused-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+}
+
+.paused-actions .cta-button,
+.paused-actions .discard-btn {
+  min-width: 5.75rem;
+  min-height: 2.45rem;
+  padding: 0.45rem 0.7rem;
+  font-size: 0.72rem;
+}
+
+.paused-actions .finish-btn {
+  border: 1px solid var(--text-primary);
+}
+
 .ready-details {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.35rem 0.65rem;
   min-width: 0;
+}
+
+.submission-filename {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.submission-badge {
+  justify-self: end;
+  padding: 0.3rem 0.55rem;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  font: 0.65rem var(--font-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .name-cell {
@@ -257,6 +325,28 @@
 }
 
 .discard-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dismiss-btn {
+  min-width: 5.75rem;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.45rem;
+  color: var(--text-secondary);
+  background: transparent;
+  font: 0.72rem var(--font-mono);
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.dismiss-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--text-primary);
+}
+
+.dismiss-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -305,6 +395,80 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-card, 14px);
   box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
+}
+
+.session-confirm-dialog.hud-frame {
+  font-family: var(--font-body);
+}
+
+.session-confirm-dialog .confirm-title {
+  font-family: inherit;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.session-confirm-dialog .confirm-desc {
+  color: var(--text-secondary, #94a3b8);
+  font-family: inherit;
+  font-weight: 400;
+}
+
+.cancel-reason-label {
+  display: block;
+  margin-top: 0.85rem;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+}
+
+.cancel-reason-input {
+  display: block;
+  width: 100%;
+  min-height: 6rem;
+  margin-top: 0.4rem;
+  padding: 0.65rem 0.75rem;
+  resize: vertical;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.45rem;
+  font: 0.9rem var(--font-body);
+}
+
+.cancel-reason-counter {
+  margin: 0.25rem 0 0;
+  color: var(--text-secondary);
+  font: 0.7rem var(--font-mono);
+  text-align: right;
+}
+
+.share-link-label {
+  display: block;
+  margin-top: 1rem;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+}
+
+.shareable-link {
+  width: 100%;
+  margin-top: 0.4rem;
+  padding: 0.65rem 0.75rem;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.45rem;
+  font: 0.8rem var(--font-mono);
+}
+
+.session-confirm-dialog .confirm-actions .btn-end,
+.session-confirm-dialog .confirm-actions .btn-cancel {
+  font-family: inherit;
+  font-weight: 700;
+  text-transform: uppercase;
 }
 
 .confirm-title {

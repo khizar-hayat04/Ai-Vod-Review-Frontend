@@ -751,4 +751,164 @@
   color: #e74c3c;
 }
 
+.add-student-card {
+  box-sizing: border-box;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  padding: 1rem;
+  color: var(--text-secondary);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    transform 160ms ease,
+    border-color 160ms ease,
+    background 160ms ease,
+    color 160ms ease;
+}
+
+.add-student-card:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.04);
+  transform: translateY(-2px);
+}
+
+.add-student-card:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.add-student-card:focus-visible {
+  outline: 2px solid var(--border-strong);
+  outline-offset: 3px;
+}
+
+.add-student-plus {
+  display: grid;
+  width: 2.5rem;
+  height: 2.5rem;
+  place-items: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: 50%;
+  font-family: var(--font-body);
+  font-size: 1.6rem;
+  font-weight: 400;
+  line-height: 1;
+}
+
+.add-student-label {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.connection-modal-backdrop {
+  position: fixed;
+  z-index: 1100;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(0, 0, 0, 0.78);
+}
+
+.connection-modal {
+  width: min(100%, 28rem);
+  padding: 1.25rem;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card, 14px);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
+}
+
+.connection-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.connection-modal-eyebrow {
+  margin: 0 0 0.25rem;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.connection-modal-header h2 {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 1.2rem;
+  text-transform: uppercase;
+}
+
+.connection-modal-close {
+  flex: 0 0 auto;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  font-size: 1.35rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.connection-modal-close:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.connection-code-description,
+.connection-code-expiry,
+.connection-code-status,
+.connection-code-error {
+  margin: 0 0 1rem;
+  font-family: var(--font-body);
+  line-height: 1.45;
+}
+
+.connection-code-description,
+.connection-code-expiry,
+.connection-code-status {
+  color: var(--text-secondary);
+}
+
+.connection-code {
+  display: block;
+  margin: 0 0 0.9rem;
+  padding: 0.85rem;
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 1.1rem;
+  letter-spacing: 0.08em;
+  text-align: center;
+}
+
+.copy-code-button {
+  width: 100%;
+}
+
+.connection-code-expiry {
+  margin: 0.85rem 0 0;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.03em;
+}
+
+.connection-code-error {
+  color: #e74c3c;
+}
 

@@ -46,6 +46,8 @@ import { SessionPresenceRosterComponent } from './session-presence-roster.compon
 import { DrawToolbarComponent, DrawToolbarTool } from './draw-toolbar.component';
 import { formatSessionElapsed } from './session-timer';
 import { NativeVideoSource, VideoSource, YouTubeVideoSource } from './video-source';
+import { PrivateVideoAccessService } from '../shared/private-video-access.service';
+import { VoiceParticipantOverlayComponent } from '../shared/voice-participant-overlay/voice-participant-overlay.component';
 
 interface WatchStroke {
   tool: DrawToolSync;
@@ -80,6 +82,7 @@ const RESUME_END_MARGIN_SEC = 5;
     AppHeaderComponent,
     SessionPresenceRosterComponent,
     DrawToolbarComponent,
+    VoiceParticipantOverlayComponent,
   ],
   templateUrl: './session-watch.component.html',
   styleUrl: './session-watch.component.css',
@@ -105,6 +108,9 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   private readonly progress = inject(SessionProgressService);
   private readonly streamFeed = inject(StreamReviewFeedService);
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly privateVideoAccess = inject(PrivateVideoAccessService);
+  private stopPrivateVideoAccess: (() => void) | null = null;
+  private destroyed = false;
 
   readonly session = signal<ReviewSession | null>(null);
   readonly loading = signal(true);
@@ -117,6 +123,17 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
     const selfId = this.auth.user()?.id;
     return this.presentRoster().filter((p) => p.userId && p.userId !== selfId);
   });
+  readonly voiceCoachName = computed(
+    () =>
+      this.presentRoster().find((participant) => participant.role === 'coach')?.displayName ||
+      'Coach'
+  );
+  readonly voiceStudentName = computed(
+    () =>
+      this.auth.profile()?.display_name?.trim() ||
+      this.presentRoster().find((participant) => participant.role === 'player')?.displayName ||
+      'Student'
+  );
 
   /** Team Review: coach-gated permissions (default locked). */
   readonly canStream = signal(false);
@@ -401,7 +418,31 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
       );
       return;
     }
-    if (element) this.installVideoSource(this.videoSource ?? new NativeVideoSource(element));
+    if (element) {
+      this.installVideoSource(this.videoSource ?? new NativeVideoSource(element));
+      const session = this.session();
+      if (
+        session?.id &&
+        session.video_url?.startsWith('r2://') &&
+        !this.stopPrivateVideoAccess
+      ) {
+        void this.privateVideoAccess.attach(
+          session.id,
+          session.video_url,
+          element,
+          (message) => this.loadError.set(message)
+        ).then(
+          (stop) => {
+            if (this.destroyed) stop();
+            else this.stopPrivateVideoAccess = stop;
+          },
+          (error: unknown) => {
+            console.error('Could not load authorized private video', error);
+            this.loadError.set('Could not load this private video. Refresh the session and try again.');
+          }
+        );
+      }
+    }
   }
 
   private installVideoSource(source: VideoSource): void {
@@ -424,6 +465,9 @@ export class SessionWatchComponent implements OnInit, OnDestroy, AfterViewChecke
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
+    this.stopPrivateVideoAccess?.();
+    this.stopPrivateVideoAccess = null;
     this.stopSessionTimer();
     this.saveProgress(true);
     this.stopProgressTracking();

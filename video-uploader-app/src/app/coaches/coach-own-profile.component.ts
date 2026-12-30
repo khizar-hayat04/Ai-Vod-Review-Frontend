@@ -106,7 +106,7 @@ export class CoachOwnProfileComponent implements OnInit {
           .replace(/^-|-$/g, '') || 'coach';
 
       const anchor = document.createElement('a');
-      anchor.download = `elusive-coach-card-${slug}.png`;
+      anchor.download = `vodly-coach-card-${slug}.png`;
       anchor.href = canvas.toDataURL('image/png');
       anchor.click();
     } catch (err) {

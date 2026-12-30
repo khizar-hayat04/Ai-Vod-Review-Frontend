@@ -1,4 +1,12 @@
 <div class="video-stage" #videoStage tabindex="0" aria-label="Video player">
+  <p *ngIf="privateVideoError" class="error-message" role="alert">{{ privateVideoError }}</p>
+  @if (!soloRecording && voice.enabled) {
+    <app-voice-participant-overlay
+      [coachName]="voiceCoachName"
+      [studentName]="voiceStudentName"
+      [participants]="attributionPlayers"
+    />
+  }
   <div class="asking-banner" *ngIf="playerAskingQuestion" role="status" aria-live="polite">
     🎙️ Player is asking a question
   </div>
@@ -30,7 +38,7 @@
     } @else {
     <video #videoEl
       crossorigin="anonymous"
-      [src]="mediaStream ? null : videoUrl"
+      [src]="mediaStream ? null : videoPlaybackUrl"
       [class.is-inactive-source]="soloRecording && activeSource() !== 'video'"
       [style.transform]="videoTransform"
       [class.zoomed]="isZoomed"
@@ -1184,7 +1192,7 @@
   </div>
 </div>
 
-<div class="side-panels" *ngIf="!isEditorMode || sessionAnnotationsEditable">
+<div class="side-panels" *ngIf="!isEditorMode">
   <div class="notes-panel">
     <h4>Notes & Flags</h4>
     <div class="category-picker" role="group" aria-label="Note category">

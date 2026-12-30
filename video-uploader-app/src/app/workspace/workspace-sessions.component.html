@@ -1,3 +1,12 @@
+@if (workspaceNotice()) {
+  <div class="workspace-notice" role="status">
+    <span>{{ workspaceNotice() }}</span>
+    <button type="button" class="btn-cancel" aria-label="Dismiss notice" (click)="dismissWorkspaceNotice()">
+      Dismiss
+    </button>
+  </div>
+}
+
 @if (loading()) {
   <p class="status-line">Loading sessions…</p>
 } @else if (error()) {
@@ -92,9 +101,20 @@
     <div class="panel-heading">
       <p class="panel-title">Ready</p>
     </div>
-    <p class="panel-desc">Video uploaded, ready for you to start</p>
+    <p class="panel-desc">Record session videos are ready for you to start.</p>
+    <p class="panel-desc">Start a Record session within 48 hours of its upload, or the session and video are removed.</p>
+    <p class="panel-desc">Student-submitted gameplay appears below as read-only entries.</p>
+    @if (continueError()) {
+      <p class="cancel-error" role="alert">{{ continueError() }}</p>
+    }
+    @if (dismissError()) {
+      <p class="cancel-error" role="alert">{{ dismissError() }}</p>
+    }
+    @if (finishError()) {
+      <p class="cancel-error" role="alert">{{ finishError() }}</p>
+    }
 
-    @if (readySessions().length === 0) {
+    @if (readySessions().length === 0 && savedPausedSessions().length === 0 && receivedGameplaySubmissions().length === 0) {
       <p class="empty-inline">Nothing here yet</p>
     } @else {
       <div class="session-table" aria-label="Ready sessions">
@@ -103,17 +123,99 @@
             <div class="ready-details">
               <span class="name-cell">{{ session.playerName || 'Student' }}</span>
               <span class="muted">{{ uploadedLabel(session.videoUploadedAt) }}</span>
+              @if (expiryLabel(session.videoUploadedAt); as expiry) {
+                <span class="muted" [class.cancel-error]="isExpiryWarning(session.videoUploadedAt)">
+                  {{ expiry }}
+                </span>
+              }
               @if (formatDuration(session.durationSeconds); as duration) {
                 <span class="muted">Duration {{ duration }}</span>
               }
             </div>
-            <button
-              type="button"
-              class="cta-button"
-              [disabled]="startingSessionId() !== null"
-              (click)="startSession(session.sessionId)"
-            >
-              {{ startingSessionId() === session.sessionId ? 'Starting…' : 'Start' }}
+            @if (isExpiredReadySession(session.videoUploadedAt)) {
+              <button
+                type="button"
+                class="dismiss-btn"
+                [disabled]="dismissingSessionId() === session.sessionId"
+                (click)="dismissExpiredReadySession(session.sessionId)"
+              >
+                {{ dismissingSessionId() === session.sessionId ? 'Dismissing…' : 'Dismiss' }}
+              </button>
+            } @else {
+              <div class="ready-actions" role="group" aria-label="Ready session actions">
+                <button
+                  type="button"
+                  class="cta-button"
+                  [disabled]="startingSessionId() !== null"
+                  (click)="startSession(session.sessionId)"
+                >
+                  {{ startingSessionId() === session.sessionId ? 'Starting…' : 'Start' }}
+                </button>
+                <button
+                  type="button"
+                  class="discard-btn"
+                  [disabled]="cancellingSessionId() !== null || startingSessionId() !== null"
+                  (click)="requestCancelReadySession(session.sessionId)"
+                >
+                  Cancel
+                </button>
+              </div>
+            }
+          </article>
+        }
+        @for (session of savedPausedSessions(); track session.sessionId) {
+          <article class="session-row ready-row">
+            <div class="ready-details">
+              <span class="name-cell">Paused</span>
+              <span>{{ session.playerName || 'No student' }}</span>
+              <span class="muted">{{ pausedLabel(session.pausedAt ?? null) }}</span>
+              @if (pausedExpiryLabel(session.pauseExpiresAt); as expiry) {
+                <span class="muted" [class.cancel-error]="isPausedExpiryWarning(session.pauseExpiresAt)">
+                  {{ expiry }}
+                </span>
+              }
+            </div>
+            <div class="paused-actions" role="group" aria-label="Paused session actions">
+              <button
+                type="button"
+                class="cta-button"
+                [disabled]="continuingSessionId() !== null || removingSessionId() !== null || finishingSessionId() !== null"
+                (click)="continueSession(session.sessionId)"
+              >
+                {{ continuingSessionId() === session.sessionId ? 'Opening…' : 'Un-Pause' }}
+              </button>
+              <button
+                type="button"
+                class="discard-btn"
+                [disabled]="continuingSessionId() !== null || removingSessionId() !== null || finishingSessionId() !== null"
+                (click)="requestRemovePausedSession(session.sessionId)"
+              >
+                Remove
+              </button>
+              <button
+                type="button"
+                class="cta-button finish-btn"
+                [disabled]="continuingSessionId() !== null || removingSessionId() !== null || finishingSessionId() !== null"
+                (click)="finishPausedSession(session.sessionId)"
+              >
+                {{ finishingSessionId() === session.sessionId ? 'Finishing…' : 'Finish' }}
+              </button>
+            </div>
+          </article>
+        }
+        @for (submission of receivedGameplaySubmissions(); track submission.submissionId) {
+          <article class="session-row ready-row received-gameplay-row">
+            <div class="ready-details">
+              <span class="name-cell">{{ submission.studentName }}</span>
+              <span class="muted submission-kind">Student gameplay</span>
+              <span class="submission-filename" [attr.title]="submission.filename">
+                {{ submission.filename }}
+              </span>
+              <span class="muted">Duration {{ submissionDuration(submission.durationSeconds) }}</span>
+              <span class="muted">{{ receivedLabel(submission.submittedAt) }}</span>
+            </div>
+            <button type="button" class="ghost-button" [disabled]="startingSessionId() === submission.submissionId" (click)="reviewGameplaySubmission(submission.submissionId)">
+              {{ startingSessionId() === submission.submissionId ? 'Opening…' : 'Review' }}
             </button>
           </article>
         }
@@ -201,10 +303,28 @@
       (click)="$event.stopPropagation()"
     >
       <p id="cancel-pending-title" class="confirm-title">Cancel this session?</p>
-      <p class="confirm-desc">
-        The upload link you shared will stop working and this session will be removed. This can't
-        be undone.
-      </p>
+      @if (cancellingReadySession()) {
+        <p class="confirm-desc">
+          Your student will be notified and the uploaded video will be removed. This can't be undone.
+        </p>
+        <label class="cancel-reason-label" for="ready-cancel-reason">Reason for your student</label>
+        <textarea
+          id="ready-cancel-reason"
+          class="cancel-reason-input"
+          rows="4"
+          [value]="readyCancelReason()"
+          [disabled]="cancellingSessionId() !== null"
+          (input)="setReadyCancelReason($event)"
+        ></textarea>
+        <p class="cancel-reason-counter" aria-live="polite">
+          {{ readyCancelReasonLength() }}/300
+        </p>
+      } @else {
+        <p class="confirm-desc">
+          The upload link you shared will stop working and this session will be removed. This can't
+          be undone.
+        </p>
+      }
       @if (cancelError()) {
         <p class="cancel-error" role="alert">{{ cancelError() }}</p>
       }
@@ -212,7 +332,7 @@
         <button
           type="button"
           class="btn-end"
-          [disabled]="cancellingSessionId() !== null"
+          [disabled]="cancellingSessionId() !== null || (cancellingReadySession() && !readyCancelReasonIsValid())"
           (click)="confirmCancelSession()"
         >
           {{ cancellingSessionId() ? 'Canceling…' : 'Yes, cancel session' }}
@@ -225,6 +345,77 @@
         >
           Keep session
         </button>
+      </div>
+    </div>
+  </div>
+}
+
+@if (removeSessionId()) {
+  <div class="session-confirm-overlay" role="presentation">
+    <div
+      class="session-confirm-dialog hud-frame"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="remove-paused-title"
+    >
+      <p id="remove-paused-title" class="confirm-title">Remove this saved session?</p>
+      <p class="confirm-desc">
+        Are you sure you want to permanently delete this unfinished session, its gameplay video,
+        and all associated review data? This can't be undone.
+      </p>
+      @if (removeError()) {
+        <p class="cancel-error" role="alert">{{ removeError() }}</p>
+      }
+      <div class="confirm-actions">
+        <button
+          type="button"
+          class="btn-end"
+          [disabled]="removingSessionId() !== null"
+          (click)="confirmRemovePausedSession()"
+        >
+          {{ removingSessionId() ? 'Removing…' : 'Remove Session' }}
+        </button>
+        <button
+          type="button"
+          class="btn-cancel"
+          [disabled]="removingSessionId() !== null"
+          (click)="closeRemoveDialog()"
+        >
+          Keep Session
+        </button>
+      </div>
+    </div>
+  </div>
+}
+
+@if (finishedReview(); as result) {
+  <div class="session-confirm-overlay share-result-overlay" role="presentation">
+    <div
+      class="session-confirm-dialog hud-frame"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="finished-review-title"
+    >
+      <p id="finished-review-title" class="confirm-title">Review saved</p>
+      <p class="confirm-desc">{{ result.message }}</p>
+      <label class="share-link-label" for="finished-review-link">Shareable review link</label>
+      <input
+        id="finished-review-link"
+        class="shareable-link"
+        type="text"
+        [value]="result.link"
+        readonly
+      />
+      <app-connected-students-invite
+        [sessionId]="result.sessionId"
+        [sessionType]="'recorded'"
+      />
+      @if (shareCopyError()) {
+        <p class="cancel-error" role="alert">{{ shareCopyError() }}</p>
+      }
+      <div class="confirm-actions">
+        <button type="button" class="btn-end" (click)="copyFinishedReviewLink()">Copy Link</button>
+        <button type="button" class="btn-cancel" (click)="closeFinishedReview()">Okay</button>
       </div>
     </div>
   </div>

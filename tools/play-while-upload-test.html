@@ -1,0 +1,707 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Play while uploading — feasibility test</title>
+  <script src="https://cdn.jsdelivr.net/npm/mp4box@0.5.4/dist/mp4box.all.min.js"></script>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 15px/1.5 system-ui, sans-serif;
+      background: #10151d;
+      color: #e8edf5;
+      --panel: #19212c;
+      --line: #334154;
+      --muted: #a9b5c5;
+      --accent: #70b7ff;
+      --good: #67d6a0;
+      --bad: #ff8e8e;
+    }
+
+    * { box-sizing: border-box; }
+    body { max-width: 1120px; margin: 0 auto; padding: 28px 18px 56px; }
+    h1 { margin: 0 0 4px; font-size: 1.65rem; }
+    h2 { margin: 0 0 12px; font-size: 1.1rem; }
+    p { margin: 6px 0 14px; color: var(--muted); }
+    section { margin: 18px 0; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+    .controls, .metrics, .fields { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+    .field { min-width: 150px; }
+    label { display: block; margin-bottom: 5px; color: var(--muted); font-size: .9rem; }
+    input, button { font: inherit; }
+    input[type="number"] { width: 130px; }
+    input[type="file"], input[type="number"] {
+      max-width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 7px;
+      color: inherit; background: #10151d;
+    }
+    button {
+      padding: 9px 15px; border: 0; border-radius: 7px; color: #08111b;
+      background: var(--accent); font-weight: 700; cursor: pointer;
+    }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    .status { padding: 10px 12px; border-radius: 7px; background: #10151d; }
+    .status.error { color: var(--bad); }
+    .status.good { color: var(--good); }
+    .fields { margin: 0; }
+    .fields div { flex: 1 1 190px; min-width: 150px; }
+    dt { color: var(--muted); font-size: .86rem; }
+    dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+    video { display: block; width: 100%; max-height: 65vh; margin-top: 12px; background: #000; }
+    .bar { position: relative; height: 14px; overflow: hidden; border: 1px solid var(--line); border-radius: 99px; background: #10151d; }
+    .bar-fill { height: 100%; width: 0; background: var(--accent); transition: width .15s linear; }
+    .bar-uploaded { background: var(--good); }
+    .legend { display: flex; gap: 16px; margin-top: 7px; color: var(--muted); font-size: .86rem; }
+    .dot { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 50%; background: var(--good); }
+    .dot.total { background: var(--line); }
+    .metrics { margin: 12px 0 0; }
+    .metric { min-width: 150px; }
+    .metric strong { display: block; font-size: 1.05rem; }
+    .metric span { color: var(--muted); font-size: .86rem; }
+    .table-wrap { max-height: 340px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { padding: 7px 9px; border-bottom: 1px solid var(--line); text-align: left; }
+    th { position: sticky; top: 0; background: #202b39; }
+    td:last-child, th:last-child { text-align: right; }
+    .small { font-size: .86rem; color: var(--muted); }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <h1>Play while uploading</h1>
+  <p>Browser-only feasibility test. The source file is read in 8 MiB slices; MP4Box.js fragments it without re-encoding.</p>
+
+  <section>
+    <h2>1. Choose a local video</h2>
+    <p>MP4Box.js 0.5.4 is pinned at <code>https://cdn.jsdelivr.net/npm/mp4box@0.5.4/dist/mp4box.all.min.js</code>. Internet access is needed to load the library.</p>
+    <div class="controls">
+      <div class="field">
+        <label for="fileInput">MP4 or MOV file</label>
+        <input id="fileInput" type="file" accept="video/mp4,video/quicktime,.mp4,.m4v,.mov,.mkv,.webm">
+      </div>
+      <div class="field">
+        <label for="thresholdInput">Play threshold (% of pieces)</label>
+        <input id="thresholdInput" type="number" min="1" max="100" step="1" value="20">
+      </div>
+    </div>
+    <p id="status" class="status" role="status">Choose an MP4 or MOV file to begin.</p>
+    <dl id="metadata" class="fields" hidden>
+      <div><dt>File</dt><dd id="fileName">—</dd></div>
+      <div><dt>Size</dt><dd id="fileSize">—</dd></div>
+      <div><dt>Container</dt><dd id="container">—</dd></div>
+      <div><dt>Index (moov)</dt><dd id="moovPosition">—</dd></div>
+      <div><dt>Video codec</dt><dd id="videoCodec">—</dd></div>
+      <div><dt>Audio codec</dt><dd id="audioCodec">—</dd></div>
+      <div><dt>Duration</dt><dd id="duration">—</dd></div>
+      <div><dt>Resolution</dt><dd id="resolution">—</dd></div>
+      <div><dt>MSE codec string</dt><dd id="mimeType">—</dd></div>
+    </dl>
+  </section>
+
+  <section>
+    <h2>2. Fragmented output</h2>
+    <p id="segmentStatus">No file segmented yet.</p>
+    <div class="metrics">
+      <div class="metric"><strong id="pieceCount">0</strong><span>pieces</span></div>
+      <div class="metric"><strong id="totalBytes">0 B</strong><span>total bytes</span></div>
+      <div class="metric"><strong id="averageBytes">0 B</strong><span>average piece size</span></div>
+    </div>
+    <div class="table-wrap" style="margin-top: 12px">
+      <table>
+        <thead><tr><th>#</th><th>Kind</th><th>Track</th><th>Start time</th><th>Size</th><th>Status</th></tr></thead>
+        <tbody id="pieceRows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>3. Simulated upload and playback</h2>
+    <div class="controls">
+      <div class="field">
+        <label for="speedInput">Upload speed (MB/s)</label>
+        <input id="speedInput" type="number" min="0.01" max="10000" step="0.1" value="2">
+      </div>
+      <button id="startButton" disabled>Start simulated upload</button>
+      <button id="playButton" disabled>Play</button>
+    </div>
+    <p id="uploadStatus">Upload has not started.</p>
+    <div class="bar" aria-label="Uploaded portion of total duration"><div id="durationBar" class="bar-fill bar-uploaded"></div></div>
+    <div class="legend"><span><i class="dot"></i>Uploaded / buffered duration</span><span><i class="dot total"></i>Total duration</span></div>
+    <p id="playableRange">Playable range: none</p>
+    <video id="video" controls playsinline></video>
+  </section>
+
+  <section>
+    <h2>4. Run log</h2>
+    <dl class="fields">
+      <div><dt>Time spent segmenting</dt><dd id="segmentTime">—</dd></div>
+      <div><dt>Time to first frame after threshold</dt><dd id="firstFrameTime">—</dd></div>
+      <div><dt>Stalls waiting for upload</dt><dd id="stallCount">0</dd></div>
+      <div><dt>JavaScript memory used</dt><dd id="memoryUsed">—</dd></div>
+    </dl>
+  </section>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const CHUNK_SIZE = 8 * 1024 * 1024;
+      const TARGET_SEGMENT_SECONDS = 4;
+      const $ = (id) => document.getElementById(id);
+      const ui = {
+        file: $("fileInput"),
+        threshold: $("thresholdInput"),
+        speed: $("speedInput"),
+        status: $("status"),
+        metadata: $("metadata"),
+        segmentStatus: $("segmentStatus"),
+        pieceCount: $("pieceCount"),
+        totalBytes: $("totalBytes"),
+        averageBytes: $("averageBytes"),
+        pieceRows: $("pieceRows"),
+        start: $("startButton"),
+        play: $("playButton"),
+        uploadStatus: $("uploadStatus"),
+        durationBar: $("durationBar"),
+        playableRange: $("playableRange"),
+        video: $("video"),
+        segmentTime: $("segmentTime"),
+        firstFrameTime: $("firstFrameTime"),
+        stallCount: $("stallCount"),
+        memoryUsed: $("memoryUsed")
+      };
+
+      let runId = 0;
+      let pieces = [];
+      let tracks = [];
+      let mediaSource;
+      let sourceBuffers = new Map();
+      let fileDuration = 0;
+      let thresholdReachedAt = 0;
+      let firstFrameRecorded = false;
+      let wantsPlayback = false;
+      let waitingForUpload = false;
+      let stalls = 0;
+      let uploadFinished = false;
+      let objectUrl;
+
+      function setStatus(message, kind) {
+        ui.status.textContent = message;
+        ui.status.className = "status" + (kind ? " " + kind : "");
+      }
+
+      function formatBytes(bytes) {
+        if (!Number.isFinite(bytes)) return "—";
+        const units = ["B", "KB", "MB", "GB", "TB"];
+        let value = bytes;
+        let unit = 0;
+        while (value >= 1000 && unit < units.length - 1) {
+          value /= 1000;
+          unit++;
+        }
+        return (unit === 0 ? value.toFixed(0) : value.toFixed(2)) + " " + units[unit];
+      }
+
+      function formatTime(seconds) {
+        if (!Number.isFinite(seconds)) return "—";
+        const minutes = Math.floor(seconds / 60);
+        const remainder = seconds - minutes * 60;
+        return minutes + ":" + remainder.toFixed(2).padStart(5, "0");
+      }
+
+      function getFileType(file) {
+        const extension = file.name.split(".").pop().toLowerCase();
+        if (extension === "mov" || file.type === "video/quicktime") return "MOV / QuickTime";
+        if (extension === "mp4" || extension === "m4v" || file.type === "video/mp4") return "MP4";
+        return null;
+      }
+
+      async function findTopLevelBoxOrder(file) {
+        let offset = 0;
+        let moovOffset = -1;
+        let mdatOffset = -1;
+        let count = 0;
+        while (offset + 8 <= file.size && count++ < 100000) {
+          const headerBuffer = await file.slice(offset, Math.min(file.size, offset + 16)).arrayBuffer();
+          const view = new DataView(headerBuffer);
+          const size32 = view.getUint32(0);
+          const type = String.fromCharCode(view.getUint8(4), view.getUint8(5), view.getUint8(6), view.getUint8(7));
+          let headerSize = 8;
+          let boxSize = size32;
+          if (size32 === 1) {
+            if (headerBuffer.byteLength < 16) return "unknown";
+            boxSize = view.getUint32(8) * 4294967296 + view.getUint32(12);
+            headerSize = 16;
+          } else if (size32 === 0) {
+            boxSize = file.size - offset;
+          }
+          if (type === "moov") moovOffset = offset;
+          if (type === "mdat" && mdatOffset < 0) mdatOffset = offset;
+          if (!Number.isFinite(boxSize) || boxSize < headerSize || offset + boxSize > file.size) return "unknown";
+          offset += boxSize;
+        }
+        if (moovOffset < 0) return "not found";
+        if (mdatOffset < 0 || moovOffset < mdatOffset) return "at the start (before media data)";
+        return "at the end (after media data)";
+      }
+
+      function getCodecString(selectedTracks) {
+        return selectedTracks.map((track) => track.codec).filter(Boolean).join(",");
+      }
+
+      function updateMetadata(file, info, containerName, moovLocation, selectedTracks, mime) {
+        const videoTrack = selectedTracks.find((track) => track.video);
+        const audioTrack = selectedTracks.find((track) => track.audio);
+        $("fileName").textContent = file.name;
+        $("fileSize").textContent = formatBytes(file.size);
+        $("container").textContent = containerName;
+        $("moovPosition").textContent = moovLocation;
+        $("videoCodec").textContent = videoTrack ? videoTrack.codec : "None detected";
+        $("audioCodec").textContent = audioTrack ? audioTrack.codec : "None detected";
+        fileDuration = info.duration / info.timescale;
+        $("duration").textContent = formatTime(fileDuration);
+        $("resolution").textContent = videoTrack ? (videoTrack.video.width + " × " + videoTrack.video.height) : "—";
+        $("mimeType").textContent = mime;
+        ui.metadata.hidden = false;
+      }
+
+      function readTfdt(segmentBuffer) {
+        const data = segmentBuffer instanceof ArrayBuffer
+          ? new Uint8Array(segmentBuffer)
+          : new Uint8Array(segmentBuffer.buffer, segmentBuffer.byteOffset, segmentBuffer.byteLength);
+        const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        const boxAt = (offset, end) => {
+          let cursor = offset;
+          while (cursor + 8 <= end) {
+            const size32 = view.getUint32(cursor);
+            const type = String.fromCharCode(data[cursor + 4], data[cursor + 5], data[cursor + 6], data[cursor + 7]);
+            let headerSize = 8;
+            let size = size32;
+            if (size32 === 1) {
+              if (cursor + 16 > end) return null;
+              size = view.getUint32(cursor + 8) * 4294967296 + view.getUint32(cursor + 12);
+              headerSize = 16;
+            } else if (size32 === 0) {
+              size = end - cursor;
+            }
+            if (size < headerSize || cursor + size > end) return null;
+            if (type === "tfdt") {
+              const payload = cursor + headerSize;
+              if (payload + 8 > cursor + size) return null;
+              const version = data[payload];
+              if (version === 1) {
+                if (payload + 12 > cursor + size) return null;
+                return view.getUint32(payload + 4) * 4294967296 + view.getUint32(payload + 8);
+              }
+              return view.getUint32(payload + 4);
+            }
+            if (type === "traf" || type === "moof") {
+              const nested = boxAt(cursor + headerSize, cursor + size);
+              if (nested !== null) return nested;
+            }
+            cursor += size;
+          }
+          return null;
+        };
+        return boxAt(0, data.byteLength);
+      }
+
+      function bytesToArrayBuffer(buffer) {
+        if (buffer instanceof ArrayBuffer) return buffer;
+        return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
+      }
+
+      function renderPieces() {
+        ui.pieceRows.replaceChildren();
+        let total = 0;
+        pieces.forEach((piece, index) => {
+          total += piece.size;
+          const row = document.createElement("tr");
+          const values = [
+            String(index + 1),
+            piece.kind,
+            piece.trackName || "All tracks",
+            piece.startTime === null ? "—" : formatTime(piece.startTime),
+            formatBytes(piece.size),
+            piece.uploaded ? "Uploaded" : "Waiting"
+          ];
+          values.forEach((value) => {
+            const cell = document.createElement("td");
+            cell.textContent = value;
+            row.appendChild(cell);
+          });
+          ui.pieceRows.appendChild(row);
+        });
+        ui.pieceCount.textContent = String(pieces.length);
+        ui.totalBytes.textContent = formatBytes(total);
+        ui.averageBytes.textContent = formatBytes(pieces.length ? total / pieces.length : 0);
+      }
+
+      function updateUploadProgress() {
+        const uploadedCount = pieces.filter((piece) => piece.uploaded).length;
+        const percent = pieces.length ? uploadedCount / pieces.length * 100 : 0;
+        ui.uploadStatus.textContent = uploadedCount + " / " + pieces.length + " pieces uploaded (" + percent.toFixed(1) + "%)" + (uploadFinished ? " — done." : ".");
+        const ranges = ui.video.buffered;
+        const rangeText = [];
+        let playableEnd = 0;
+        for (let i = 0; i < ranges.length; i++) {
+          rangeText.push(formatTime(ranges.start(i)) + "–" + formatTime(ranges.end(i)));
+          playableEnd = Math.max(playableEnd, ranges.end(i));
+        }
+        ui.playableRange.textContent = "Playable range: " + (rangeText.length ? rangeText.join(", ") + " s" : "none");
+        ui.durationBar.style.width = (fileDuration > 0 ? Math.min(100, playableEnd / fileDuration * 100) : 0) + "%";
+
+        const threshold = Math.min(100, Math.max(1, Number(ui.threshold.value) || 20));
+        const thresholdMet = percent >= threshold;
+        if (thresholdMet && !thresholdReachedAt) {
+          thresholdReachedAt = performance.now();
+          markFirstFrame();
+        }
+        ui.play.disabled = !thresholdMet || ranges.length === 0;
+      }
+
+      function markFirstFrame() {
+        if (!thresholdReachedAt || firstFrameRecorded || ui.video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+        const record = () => {
+          if (firstFrameRecorded) return;
+          firstFrameRecorded = true;
+          ui.firstFrameTime.textContent = ((performance.now() - thresholdReachedAt) / 1000).toFixed(2) + " s";
+        };
+        if (typeof ui.video.requestVideoFrameCallback === "function") {
+          ui.video.requestVideoFrameCallback(record);
+        } else {
+          record();
+        }
+      }
+
+      function getBufferedEnd() {
+        const ranges = ui.video.buffered;
+        return ranges.length ? ranges.end(ranges.length - 1) : 0;
+      }
+
+      async function appendBuffer(sourceBuffer, data) {
+        await new Promise((resolve, reject) => {
+          const onUpdateEnd = () => {
+            cleanup();
+            resolve();
+          };
+          const onError = () => {
+            cleanup();
+            reject(new Error("MediaSource rejected an appended segment."));
+          };
+          const cleanup = () => {
+            sourceBuffer.removeEventListener("updateend", onUpdateEnd);
+            sourceBuffer.removeEventListener("error", onError);
+          };
+          sourceBuffer.addEventListener("updateend", onUpdateEnd, { once: true });
+          sourceBuffer.addEventListener("error", onError, { once: true });
+          try {
+            sourceBuffer.appendBuffer(data);
+          } catch (error) {
+            cleanup();
+            reject(error);
+          }
+        });
+      }
+
+      async function appendUploadedPiece(piece) {
+        if (piece.kind === "Initialization") {
+          for (const track of tracks) {
+            const sourceBuffer = sourceBuffers.get(track.id);
+            const initBuffer = piece.buffers.get(track.id);
+            if (sourceBuffer && initBuffer) await appendBuffer(sourceBuffer, initBuffer);
+          }
+        } else {
+          const sourceBuffer = sourceBuffers.get(piece.trackId);
+          if (sourceBuffer) await appendBuffer(sourceBuffer, piece.buffer);
+        }
+        updateUploadProgress();
+        markFirstFrame();
+        if (waitingForUpload && wantsPlayback && getBufferedEnd() > ui.video.currentTime + 0.05) {
+          waitingForUpload = false;
+          ui.uploadStatus.textContent = "New media arrived; resuming playback.";
+          try {
+            await ui.video.play();
+          } catch (error) {
+            setStatus("The browser could not resume playback: " + error.message, "error");
+          }
+        }
+      }
+
+      async function startUpload(file, run) {
+        const speed = Number(ui.speed.value);
+        if (!Number.isFinite(speed) || speed <= 0) {
+          setStatus("Enter an upload speed greater than 0 MB/s.", "error");
+          return;
+        }
+        mediaSource = new MediaSource();
+        sourceBuffers = new Map();
+        objectUrl = URL.createObjectURL(mediaSource);
+        ui.video.src = objectUrl;
+        ui.video.load();
+        await new Promise((resolve, reject) => {
+          mediaSource.addEventListener("sourceopen", () => {
+            try {
+              for (const track of tracks) {
+                const kind = track.video ? "video" : "audio";
+                const type = kind + '/mp4; codecs="' + track.codec + '"';
+                sourceBuffers.set(track.id, mediaSource.addSourceBuffer(type));
+              }
+              mediaSource.duration = fileDuration;
+              resolve();
+            } catch (error) {
+              reject(error);
+            }
+          }, { once: true });
+          mediaSource.addEventListener("error", () => reject(new Error("MediaSource could not be opened.")), { once: true });
+        });
+        if (run !== runId) return;
+        ui.start.disabled = true;
+        ui.play.disabled = true;
+        uploadFinished = false;
+        for (const piece of pieces) {
+          if (run !== runId) return;
+          const delay = piece.size / (speed * 1000000) * 1000;
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          if (run !== runId) return;
+          piece.uploaded = true;
+          renderPieces();
+          updateUploadProgress();
+          await appendUploadedPiece(piece);
+        }
+        uploadFinished = true;
+        if (mediaSource.readyState === "open") mediaSource.endOfStream();
+        updateUploadProgress();
+        setStatus("Upload complete. MediaSource endOfStream() called.", "good");
+        await updateMemory();
+      }
+
+      async function updateMemory() {
+        if (performance.memory && Number.isFinite(performance.memory.usedJSHeapSize)) {
+          ui.memoryUsed.textContent = formatBytes(performance.memory.usedJSHeapSize) + " (JS heap estimate)";
+          return;
+        }
+        if (typeof performance.measureUserAgentSpecificMemory === "function") {
+          try {
+            const result = await performance.measureUserAgentSpecificMemory();
+            ui.memoryUsed.textContent = formatBytes(result.bytes) + " (browser estimate)";
+            return;
+          } catch (error) {
+            ui.memoryUsed.textContent = "Unavailable (" + error.name + ")";
+            return;
+          }
+        }
+        ui.memoryUsed.textContent = "Unavailable in this browser";
+      }
+
+      async function segmentFile(file, run) {
+        const containerName = getFileType(file);
+        if (!containerName) {
+          setStatus("Unsupported container. Choose an MP4 or MOV file; MKV/WebM and other containers are not accepted.", "error");
+          return;
+        }
+        if (!window.MP4Box || typeof MP4Box.createFile !== "function") {
+          setStatus("mp4box.js did not load. Check the internet connection and reload this page.", "error");
+          return;
+        }
+        if (!window.MediaSource || typeof MediaSource.isTypeSupported !== "function") {
+          setStatus("MediaSource is not available in this browser.", "error");
+          return;
+        }
+
+        ui.segmentStatus.textContent = "Reading file metadata in slices…";
+        const parser = MP4Box.createFile();
+        let info = null;
+        let parseError = null;
+        parser.onReady = (result) => { info = result; };
+        parser.onError = (error) => { parseError = new Error(String(error)); };
+        let offset = 0;
+        while (offset < file.size && !info && !parseError) {
+          const end = Math.min(file.size, offset + CHUNK_SIZE);
+          const buffer = await file.slice(offset, end).arrayBuffer();
+          buffer.fileStart = offset;
+          const nextPosition = parser.appendBuffer(buffer);
+          if (info || parseError) break;
+          offset = Number.isFinite(nextPosition) && nextPosition > end
+            ? nextPosition
+            : end;
+        }
+        if (parseError) throw parseError;
+        if (!info) {
+          parser.flush();
+          if (parseError) throw parseError;
+        }
+        if (!info) throw new Error("Could not find MP4/MOV movie metadata (moov box).");
+
+        const selectedTracks = info.tracks.filter((track) => (track.video || track.audio) && track.codec);
+        if (!selectedTracks.some((track) => track.video)) {
+          setStatus("No supported video track was found in this file.", "error");
+          return;
+        }
+        const codecString = getCodecString(selectedTracks);
+        const mime = 'video/mp4; codecs="' + codecString + '"';
+        const containerOrder = await findTopLevelBoxOrder(file);
+        updateMetadata(file, info, containerName, containerOrder, selectedTracks, mime);
+        if (!MediaSource.isTypeSupported(mime)) {
+          setStatus("Unsupported by this browser's MediaSource: " + mime + ". No segments were created.", "error");
+          return;
+        }
+        for (const track of selectedTracks) {
+          const kind = track.video ? "video" : "audio";
+          const trackMime = kind + '/mp4; codecs="' + track.codec + '"';
+          if (!MediaSource.isTypeSupported(trackMime)) {
+            setStatus("Unsupported " + kind + " codec for MediaSource: " + track.codec + ". No segments were created.", "error");
+            return;
+          }
+        }
+
+        tracks = selectedTracks;
+        const trackById = new Map(tracks.map((track) => [track.id, track]));
+        const sequenceByTrack = new Map(tracks.map((track) => [track.id, 0]));
+        const mediaPieces = [];
+        parser.onSegment = (trackId, user, buffer) => {
+          const track = trackById.get(trackId);
+          if (!track || run !== runId) return;
+          const sequence = sequenceByTrack.get(trackId);
+          sequenceByTrack.set(trackId, sequence + 1);
+          const decodeTime = readTfdt(buffer);
+          const timescale = track.timescale || info.timescale;
+          const startTime = decodeTime === null
+            ? sequence * TARGET_SEGMENT_SECONDS
+            : decodeTime / timescale;
+          const arrayBuffer = bytesToArrayBuffer(buffer);
+          mediaPieces.push({
+            kind: "Media",
+            trackId,
+            trackName: (track.video ? "Video" : "Audio") + " (" + track.codec + ")",
+            startTime,
+            size: arrayBuffer.byteLength,
+            buffer: arrayBuffer,
+            uploaded: false
+          });
+        };
+
+        const durationSeconds = info.duration / info.timescale;
+        for (const track of tracks) {
+          const trackDuration = track.duration && track.timescale ? track.duration / track.timescale : durationSeconds;
+          const samplesPerPiece = Math.max(1, Math.round((track.nb_samples || 1) * TARGET_SEGMENT_SECONDS / Math.max(trackDuration, 0.001)));
+          parser.setSegmentOptions(track.id, track.id, { nbSamples: samplesPerPiece, rapAlignement: true });
+        }
+        const initSegments = parser.initializeSegmentation("per-track");
+        const initBuffers = new Map();
+        for (const segment of initSegments) initBuffers.set(segment.id, bytesToArrayBuffer(segment.buffer));
+        const initSize = Array.from(initBuffers.values()).reduce((sum, buffer) => sum + buffer.byteLength, 0);
+        parser.start();
+
+        const segmentationStart = performance.now();
+        const seekResult = parser.seek(0, true);
+        let readOffset = typeof seekResult === "number" ? seekResult : seekResult && seekResult.offset;
+        if (!Number.isFinite(readOffset) || readOffset < 0 || readOffset >= file.size) readOffset = 0;
+        while (readOffset < file.size && run === runId) {
+          const end = Math.min(file.size, readOffset + CHUNK_SIZE);
+          const buffer = await file.slice(readOffset, end).arrayBuffer();
+          buffer.fileStart = readOffset;
+          const nextPosition = parser.appendBuffer(buffer);
+          if (parseError) throw parseError;
+          readOffset = Number.isFinite(nextPosition) && nextPosition > end ? nextPosition : end;
+        }
+        parser.flush();
+        if (parseError) throw parseError;
+        ui.segmentTime.textContent = ((performance.now() - segmentationStart) / 1000).toFixed(2) + " s";
+        await updateMemory();
+
+        mediaPieces.sort((a, b) => a.startTime - b.startTime || (a.trackName.startsWith("Video") ? -1 : 1));
+        pieces = [{
+          kind: "Initialization",
+          trackName: "Audio + video",
+          startTime: null,
+          size: initSize,
+          buffers: initBuffers,
+          uploaded: false
+        }, ...mediaPieces];
+        if (mediaPieces.length === 0) throw new Error("MP4Box.js did not produce any media segments.");
+        renderPieces();
+        ui.segmentStatus.textContent = "Segmenting complete: " + mediaPieces.length + " media segments, no re-encoding.";
+        ui.start.disabled = false;
+        setStatus("Ready to simulate upload. The init segment and media pieces are held in memory.", "good");
+      }
+
+      ui.file.addEventListener("change", async () => {
+        const run = ++runId;
+        const file = ui.file.files && ui.file.files[0];
+        pieces = [];
+        tracks = [];
+        mediaSource = null;
+        sourceBuffers = new Map();
+        thresholdReachedAt = 0;
+        firstFrameRecorded = false;
+        wantsPlayback = false;
+        waitingForUpload = false;
+        stalls = 0;
+        uploadFinished = false;
+        ui.start.disabled = true;
+        ui.play.disabled = true;
+        ui.metadata.hidden = true;
+        ui.video.removeAttribute("src");
+        ui.video.load();
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        objectUrl = null;
+        ui.pieceRows.replaceChildren();
+        ui.pieceCount.textContent = "0";
+        ui.totalBytes.textContent = "0 B";
+        ui.averageBytes.textContent = "0 B";
+        ui.segmentTime.textContent = "—";
+        ui.firstFrameTime.textContent = "—";
+        ui.stallCount.textContent = "0";
+        ui.memoryUsed.textContent = "—";
+        ui.durationBar.style.width = "0";
+        ui.playableRange.textContent = "Playable range: none";
+        ui.uploadStatus.textContent = "Upload has not started.";
+        ui.segmentStatus.textContent = "No file segmented yet.";
+        if (!file) return;
+        try {
+          setStatus("Parsing metadata and checking browser codec support…");
+          await segmentFile(file, run);
+        } catch (error) {
+          if (run === runId) setStatus("Could not process this file: " + error.message, "error");
+        }
+      });
+
+      ui.start.addEventListener("click", async () => {
+        try {
+          await startUpload(ui.file.files[0], runId);
+        } catch (error) {
+          setStatus("Upload/playback setup failed: " + error.message, "error");
+          ui.start.disabled = false;
+        }
+      });
+
+      ui.play.addEventListener("click", async () => {
+        wantsPlayback = true;
+        try {
+          await ui.video.play();
+          markFirstFrame();
+        } catch (error) {
+          setStatus("Playback could not start: " + error.message, "error");
+        }
+      });
+
+      ui.video.addEventListener("loadeddata", markFirstFrame);
+      ui.video.addEventListener("playing", markFirstFrame);
+      ui.video.addEventListener("waiting", () => {
+        if (!uploadFinished && pieces.some((piece) => !piece.uploaded)) {
+          stalls++;
+          ui.stallCount.textContent = String(stalls);
+          waitingForUpload = true;
+          ui.uploadStatus.textContent = "Waiting for upload…";
+        }
+      });
+      ui.video.addEventListener("seeking", () => {
+        const end = getBufferedEnd();
+        if (ui.video.currentTime > end && end > 0) ui.video.currentTime = Math.max(0, end - 0.05);
+      });
+      ui.video.addEventListener("progress", updateUploadProgress);
+      ui.video.addEventListener("durationchange", updateUploadProgress);
+    })();
+  </script>
+</body>
+</html>

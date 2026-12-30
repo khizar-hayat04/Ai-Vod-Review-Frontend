@@ -487,12 +487,6 @@ interface FilmstripThumbnail {
         background: #000;
       }
 
-      :host ::ng-deep app-video-review .side-panels {
-        flex: 0 0 auto;
-        max-height: 180px;
-        overflow: auto;
-      }
-
       :host ::ng-deep app-video-review .video-wrapper {
         flex: 1 1 auto;
         min-height: 0;

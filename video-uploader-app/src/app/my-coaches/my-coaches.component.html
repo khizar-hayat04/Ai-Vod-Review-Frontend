@@ -3,6 +3,66 @@
     <app-header />
   }
 
+  @if (!loading() && connectedInvitesLoading()) {
+    <section class="invite-banner hud-frame" role="status">Loading session invitations…</section>
+  }
+  @if (!loading() && connectedInvitesError()) {
+    <section class="invite-banner hud-frame invite-load-error" role="alert">
+      <p class="invite-text">{{ connectedInvitesError() }}</p>
+      <button type="button" class="cta-button" (click)="loadConnectedSessionInvites()">Retry</button>
+    </section>
+  }
+  @if (!loading() && connectedSessionInvites().length > 0) {
+    <section class="pending-session-invites hud-frame" aria-labelledby="pending-session-invites-title">
+      <div class="pending-invites-heading">
+        <div>
+          <p class="eyebrow">Invitations</p>
+          <h2 id="pending-session-invites-title">Sessions waiting for you</h2>
+        </div>
+        <span class="pending-invites-count">{{ connectedSessionInvites().length }}</span>
+      </div>
+      <div class="pending-invite-list">
+        @for (invite of connectedSessionInvites(); track invite.id) {
+          <article class="pending-invite-card">
+            @if (invite.coach_avatar_url) {
+              <img class="pending-invite-avatar" [src]="invite.coach_avatar_url" alt="" />
+            } @else {
+              <span class="pending-invite-avatar avatar-fallback" aria-hidden="true">
+                {{ initial(invite.coach_name) }}
+              </span>
+            }
+            <div class="pending-invite-copy">
+              <span class="session-type-badge">{{ sessionTypeLabel(invite.session_type) }}</span>
+              <h3>{{ invite.session_title }}</h3>
+              <p>From {{ invite.coach_name }}</p>
+              @if (invite.session_metadata.created_at) {
+                <p class="meta muted">{{ formatSessionDate(invite.session_metadata.created_at) }}</p>
+              }
+            </div>
+            <div class="pending-invite-actions">
+              <button
+                type="button"
+                class="cta-button"
+                [disabled]="connectedInviteResponseId() !== null"
+                (click)="respondToConnectedInvite(invite, 'accept')"
+              >
+                {{ connectedInviteResponseId() === invite.id ? 'Opening…' : 'Accept / Join' }}
+              </button>
+              <button
+                type="button"
+                class="ghost-btn"
+                [disabled]="connectedInviteResponseId() !== null"
+                (click)="respondToConnectedInvite(invite, 'decline')"
+              >
+                Decline
+              </button>
+            </div>
+          </article>
+        }
+      </div>
+    </section>
+  }
+
   @if (!loading() && sessionInvite(); as sInvite) {
     <section class="invite-banner hud-frame" role="status" aria-live="polite">
       <p class="invite-text">
@@ -59,15 +119,17 @@
       <p class="empty-desc">{{ error() }}</p>
       <button type="button" class="cta-button" (click)="load()">Retry</button>
     </section>
-  } @else if (coaches().length === 0) {
-    <section class="empty-panel hud-frame">
-      <p class="empty-title">No coaches yet</p>
-      <p class="empty-desc">
-        When a coach shares an upload link and reviews your VOD, they'll show up here.
-      </p>
-      <a routerLink="/" class="cta-button">Back home</a>
-    </section>
   } @else {
+    @if (coaches().length === 0) {
+      <section class="empty-panel hud-frame">
+        <p class="empty-title">No coaches yet</p>
+        <p class="empty-desc">
+          Connect with a coach using their code, or find them here after your first review.
+        </p>
+        <a routerLink="/" class="cta-button">Back home</a>
+      </section>
+    }
+
     <div class="coach-grid">
       @for (coach of coaches(); track coach.coachId) {
         <article class="coach-bubble hud-frame">
@@ -84,6 +146,119 @@
           </a>
         </article>
       }
+
+      <button
+        type="button"
+        class="coach-bubble add-coach-card hud-frame"
+        (click)="openAddCoachModal()"
+      >
+        <span class="add-coach-plus" aria-hidden="true">+</span>
+        <span class="add-coach-label">Add Coach</span>
+      </button>
+    </div>
+  }
+
+  @if (addCoachModalOpen()) {
+    <div class="connect-coach-backdrop" (click)="closeAddCoachModal()">
+      <section
+        class="connect-coach-modal hud-frame"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="connect-coach-title"
+        (click)="$event.stopPropagation()"
+      >
+        <header class="connect-coach-header">
+          <div>
+            <p class="connect-coach-eyebrow">Student Workspace</p>
+            <h2 id="connect-coach-title">Add Coach</h2>
+          </div>
+          <button
+            type="button"
+            class="connect-coach-close"
+            aria-label="Close"
+            [disabled]="connectionPreviewBusy() || connectionBusy()"
+            (click)="closeAddCoachModal()"
+          >
+            ×
+          </button>
+        </header>
+
+        @if (connectionSucceeded()) {
+          <div class="connect-coach-success" role="status" aria-live="polite">
+            <p class="connect-coach-success-title">Coach connected</p>
+            <p>{{ coachPreview()?.displayName }} is now in your Coaches section.</p>
+            <button type="button" class="cta-button" (click)="closeAddCoachModal()">
+              Done
+            </button>
+          </div>
+        } @else {
+          <p class="connect-coach-help">
+            Enter the one-time connection code shared by your coach.
+          </p>
+          <label class="connect-code-label" for="coach-connection-code">Connection code</label>
+          <div class="connect-code-row">
+            <input
+              id="coach-connection-code"
+              class="connect-code-input"
+              type="text"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="256"
+              [value]="connectionCodeInput()"
+              [disabled]="connectionPreviewBusy() || connectionBusy()"
+              (input)="updateConnectionCode($event)"
+              (keydown.enter)="previewConnectionCode()"
+            />
+            <button
+              type="button"
+              class="cta-button"
+              [disabled]="!connectionCodeInput().trim() || connectionPreviewBusy() || connectionBusy()"
+              (click)="previewConnectionCode()"
+            >
+              {{ connectionPreviewBusy() ? 'Checking…' : 'Connect' }}
+            </button>
+          </div>
+
+          @if (connectionError(); as connectionErr) {
+            <p class="connect-coach-error" role="alert">{{ connectionErr }}</p>
+          }
+
+          @if (coachPreview(); as coach) {
+            <div class="coach-preview">
+              @if (coach.avatarUrl) {
+                <img class="preview-avatar" [src]="coach.avatarUrl" alt="" />
+              } @else {
+                <span class="preview-avatar preview-initial" aria-hidden="true">
+                  {{ initial(coach.displayName) }}
+                </span>
+              }
+              <div class="preview-copy">
+                <h3>{{ coach.displayName }}</h3>
+                <p>{{ coach.username || 'Username not set' }}</p>
+              </div>
+            </div>
+            <div class="connect-coach-actions">
+              <button
+                type="button"
+                class="secondary-button"
+                [disabled]="connectionBusy()"
+                (click)="cancelConnectionPreview()"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="cta-button"
+                [disabled]="connectionBusy()"
+                (click)="confirmCoachConnection()"
+              >
+                {{ connectionBusy() ? 'Connecting…' : 'Confirm Connection' }}
+              </button>
+            </div>
+          }
+        }
+      </section>
     </div>
   }
 </div>

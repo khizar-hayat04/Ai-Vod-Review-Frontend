@@ -5,6 +5,7 @@ import DailyIframe, {
   DailyEventObjectParticipantLeft,
   DailyEventObjectTrack,
   DailyEventObjectParticipants,
+  DailyEventObjectActiveSpeakerChange,
   DailyParticipantPermissionsCanSendValues,
 } from '@daily-co/daily-js';
 import { API_BASE_URL } from '../api.config';
@@ -74,6 +75,11 @@ export class VoiceSessionService {
   readonly screenShareError = signal<string | null>(null);
   /** Role this tab joined as — used to map local vs remote feeds. */
   readonly localRole = signal<'coach' | 'player' | null>(null);
+  /** Active Daily speaker peer. Updated directly by the existing call-object audio events. */
+  readonly activeSpeakerPeerId = signal<string | null>(null);
+  readonly activeSpeakerUserId = signal<string | null>(null);
+  readonly activeSpeakerRole = signal<'coach' | 'player' | null>(null);
+  private activeSpeakerClearTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** False on browsers that cannot capture a screen (e.g. iOS Safari). */
   get supportsScreenShare(): boolean {
@@ -306,6 +312,13 @@ export class VoiceSessionService {
   async leave(): Promise<void> {
     const call = this.call;
     this.detachListeners();
+    if (this.activeSpeakerClearTimer != null) {
+      clearTimeout(this.activeSpeakerClearTimer);
+      this.activeSpeakerClearTimer = null;
+    }
+    this.activeSpeakerPeerId.set(null);
+    this.activeSpeakerUserId.set(null);
+    this.activeSpeakerRole.set(null);
     this.clearRemoteAudioElements();
     this.call = null;
     this.activeSessionId = null;
@@ -711,6 +724,52 @@ export class VoiceSessionService {
   private localUserId: string | null = null;
   private localUserName: string | null = null;
 
+  private readonly onActiveSpeakerChange = (
+    ev: DailyEventObjectActiveSpeakerChange
+  ) => {
+    const peerId = ev.activeSpeaker?.peerId?.trim() || null;
+    if (this.activeSpeakerClearTimer != null) {
+      clearTimeout(this.activeSpeakerClearTimer);
+      this.activeSpeakerClearTimer = null;
+    }
+
+    if (!peerId) {
+      // Daily can briefly alternate to an empty peer; retain for one tick to avoid flicker.
+      this.activeSpeakerClearTimer = setTimeout(() => {
+        this.zone.run(() => {
+          this.activeSpeakerPeerId.set(null);
+          this.activeSpeakerUserId.set(null);
+          this.activeSpeakerRole.set(null);
+        });
+      }, 120);
+      return;
+    }
+
+    let role: 'coach' | 'player' | null = null;
+    let userId: string | null = null;
+    const participants = this.call?.participants() || {};
+    const participant = (Object.values(participants).find(
+      (p) => (p as { session_id?: string })?.session_id === peerId
+    ) ?? null) as
+      | { session_id?: string; local?: boolean; userData?: unknown }
+      | null;
+    if (participant) {
+      role = this.roleFromUserData(participant.userData) ??
+        (participant.local ? this.localRole() : null);
+      userId = this.userIdFromUserData(participant.userData);
+      if (!userId && participant.local) userId = this.localUserId;
+    } else if (peerId === 'local') {
+      role = this.localRole();
+      userId = this.localUserId;
+    }
+
+    this.zone.run(() => {
+      this.activeSpeakerPeerId.set(peerId);
+      this.activeSpeakerUserId.set(userId);
+      this.activeSpeakerRole.set(role);
+    });
+  };
+
   private readonly onParticipantUpdated = (ev: DailyEventObjectParticipant) => {
     if (ev.participant?.local) {
       this.syncMicFromCall();
@@ -990,6 +1049,9 @@ export class VoiceSessionService {
       this.micMuted.set(true);
       this.activeSessionId = null;
       this.isScreenSharing.set(false);
+      this.activeSpeakerPeerId.set(null);
+      this.activeSpeakerUserId.set(null);
+      this.activeSpeakerRole.set(null);
       this.localScreenStream.set(null);
       this.remoteScreenStream.set(null);
       this.remoteCoachScreen.set(null);
@@ -1006,6 +1068,7 @@ export class VoiceSessionService {
 
   private bindListeners(call: DailyCall, role: string): void {
     this.roleTag = role;
+    call.on('active-speaker-change', this.onActiveSpeakerChange);
     call.on('participant-updated', this.onParticipantUpdated);
     call.on('participant-joined', this.onParticipantJoined);
     call.on('participant-left', this.onParticipantLeft);
@@ -1021,6 +1084,7 @@ export class VoiceSessionService {
   private detachListeners(): void {
     const call = this.call;
     if (!call) return;
+    call.off('active-speaker-change', this.onActiveSpeakerChange);
     call.off('participant-updated', this.onParticipantUpdated);
     call.off('participant-joined', this.onParticipantJoined);
     call.off('participant-left', this.onParticipantLeft);

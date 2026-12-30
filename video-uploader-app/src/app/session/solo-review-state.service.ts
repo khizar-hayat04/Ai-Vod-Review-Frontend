@@ -36,6 +36,10 @@ export class SoloReviewStateService {
       pauseUsed: existing?.pauseUsed ?? false,
       pausedAt: existing?.pausedAt ?? null,
       pauseExpiresAt: existing?.pauseExpiresAt ?? null,
+      continueLaterSavedAt: existing?.continueLaterSavedAt ?? null,
+      partNumber: existing?.partNumber,
+      continuedFrom: existing?.continuedFrom,
+      continuedTo: existing?.continuedTo,
       playbackRate: existing?.playbackRate ?? 1,
       seeks: existing?.seeks ?? [],
       strokes: existing?.strokes ?? [],
@@ -77,6 +81,19 @@ export class SoloReviewStateService {
     this.queue(true);
   }
 
+  async setSessionPaused(sessionId: string, paused: boolean): Promise<void> {
+    const state = this.ready(sessionId);
+    if (!state) throw new Error('Solo Review state is not ready.');
+    const previousValue = state.sessionPaused;
+    state.sessionPaused = paused;
+    try {
+      await this.flush(true);
+    } catch (err) {
+      state.sessionPaused = previousValue;
+      throw err;
+    }
+  }
+
   async pauseOnce(sessionId: string): Promise<SoloReviewState> {
     const state = this.ready(sessionId);
     if (!state) throw new Error('Solo Review state is not ready.');
@@ -86,6 +103,15 @@ export class SoloReviewStateService {
     const savedState = await this.sessions.pauseRecordSession(sessionId);
     this.state = { ...state, ...savedState };
     return this.state;
+  }
+
+  async markContinueLaterSaved(sessionId: string): Promise<void> {
+    const state = this.ready(sessionId);
+    if (!state) throw new Error('Solo Review state is not ready.');
+    state.continueLaterSavedAt = new Date().toISOString();
+    const snapshot = this.snapshot();
+    if (!snapshot) throw new Error('Solo Review state is not ready.');
+    await this.sessions.saveSoloReviewState(sessionId, snapshot, true);
   }
 
   noteTransport(
@@ -130,12 +156,13 @@ export class SoloReviewStateService {
     const state = this.ready(sessionId);
     if (!state) return;
     state.endedAt = new Date().toISOString();
+    state.sessionPaused = false;
     state.playing = false;
     if (Number.isFinite(durationSeconds)) state.durationSeconds = Math.max(0, durationSeconds);
-    await this.flush();
+    await this.flush(true);
   }
 
-  async flush(): Promise<void> {
+  async flush(throwOnError = false): Promise<void> {
     if (this.writeTimer != null) {
       clearTimeout(this.writeTimer);
       this.writeTimer = null;
@@ -150,7 +177,7 @@ export class SoloReviewStateService {
         points: stroke.points.map((point) => ({ ...point })),
       })),
     };
-    await this.sessions.saveSoloReviewState(sessionId, snapshot);
+    await this.sessions.saveSoloReviewState(sessionId, snapshot, throwOnError);
   }
 
   private ready(sessionId: string): SoloReviewState | null {

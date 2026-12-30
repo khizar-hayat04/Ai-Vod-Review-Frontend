@@ -131,6 +131,9 @@ export class SessionsService {
       const { error } = await this.supabase.from('session_invites').insert({
         session_id: sessionId,
         player_id: playerId,
+        student_id: playerId,
+        coach_id: session.coach_id,
+        session_type: 'team_review',
         status: 'pending',
       });
       if (!error) {
@@ -145,6 +148,7 @@ export class SessionsService {
             status: 'pending',
             invited_at: new Date().toISOString(),
             responded_at: null,
+            updated_at: new Date().toISOString(),
           })
           .eq('session_id', sessionId)
           .eq('player_id', playerId);
@@ -674,13 +678,18 @@ export class SessionsService {
     if (error) throw error;
   }
 
-  async updateStatus(sessionId: string, status: SessionStatus): Promise<ReviewSession> {
-    const { data, error } = await this.supabase
+  async updateStatus(
+    sessionId: string,
+    status: SessionStatus,
+    expectedCurrentStatus?: SessionStatus
+  ): Promise<ReviewSession> {
+    this.lastSoloNotifyError = null;
+    let update = this.supabase
       .from('sessions')
       .update({ status })
-      .eq('id', sessionId)
-      .select('*')
-      .single();
+      .eq('id', sessionId);
+    if (expectedCurrentStatus) update = update.eq('status', expectedCurrentStatus);
+    const { data, error } = await update.select('*').single();
 
     if (error) throw error;
     const session = data as ReviewSession;
@@ -704,6 +713,11 @@ export class SessionsService {
 
   /** Cleared/read by host-live after Finish Recording when notify fails. */
   lastSoloNotifyError: string | null = null;
+
+  playerReviewLink(sessionId: string): string {
+    if (typeof window === 'undefined') return '';
+    return `${window.location.origin}/session/${sessionId}/watch`;
+  }
 
   private async notifySoloReviewReady(session: ReviewSession): Promise<void> {
     if (!session.player_id) return;
@@ -765,13 +779,20 @@ export class SessionsService {
   }
 
   /** Writes the live solo-review snapshot. Failures are logged and do not stop the review. */
-  async saveSoloReviewState(sessionId: string, state: SoloReviewState): Promise<void> {
+  async saveSoloReviewState(
+    sessionId: string,
+    state: SoloReviewState,
+    throwOnError = false
+  ): Promise<void> {
     const { error } = await this.supabase
       .from('sessions')
       .update({ review_state: state })
       .eq('id', sessionId)
       .eq('session_type', 'solo_recording');
-    if (error) console.warn('[sessions] review state save failed', error);
+    if (error) {
+      if (throwOnError) throw error;
+      console.warn('[sessions] review state save failed', error);
+    }
   }
 
   async pauseRecordSession(sessionId: string): Promise<SoloReviewState> {

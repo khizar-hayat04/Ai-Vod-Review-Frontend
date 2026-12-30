@@ -1,3 +1,4 @@
+import { ReplayPreparationComponent } from './shared/replay-preparation.component';
 import {
   Component,
   OnInit,
@@ -27,6 +28,7 @@ import { SupabaseService } from './supabase/supabase.service';
 import { API_BASE_URL } from './api.config';
 import { AppHeaderComponent } from './shared/app-header/app-header.component';
 import { SessionPresenceRosterComponent } from './session/session-presence-roster.component';
+import { ConnectedStudentsInviteComponent } from './session/connected-students-invite.component';
 import { errorMessage } from './supabase/supabase-error';
 import {
   ResumableUploadService,
@@ -50,9 +52,11 @@ const QUICK_MESSAGES = [
   selector: 'app-host',
   standalone: true,
   imports: [
+    ReplayPreparationComponent,
     CommonModule,
     AppHeaderComponent,
     SessionPresenceRosterComponent,
+    ConnectedStudentsInviteComponent,
   ],
   templateUrl: './host.component.html',
   styleUrl: './host.component.css',
@@ -89,9 +93,17 @@ export class HostComponent implements OnInit, OnDestroy {
   /** Team Path A: upload done — show watch link / invites + Proceed. */
   readonly teamReadyToProceed = signal(false);
   readonly uploadingSolo = signal(false);
+  readonly replaySource = signal(false);
   readonly soloUploadPaused = signal(false);
   readonly soloUploadProgress = signal(0);
   selectedSoloFile: File | null = null;
+  readonly shareConfirmed = signal(false);
+  readonly confirmingShare = signal(false);
+  readonly cancelingShareSession = signal(false);
+  readonly showCancelShareConfirmation = signal(false);
+  readonly cancelShareError = signal<string | null>(null);
+  readonly pendingSoloCount = signal<{ count: number; max: number } | null>(null);
+  private pendingCountRequest = 0;
 
   readonly session = signal<ReviewSession | null>(null);
   readonly status = computed<SessionStatus | null>(() => this.session()?.status ?? null);
@@ -206,7 +218,7 @@ export class HostComponent implements OnInit, OnDestroy {
     this.pendingVisibleAutoStartSessionId = null;
     this.stopWaitingTick();
     if (this.copiedResetTimer) clearTimeout(this.copiedResetTimer);
-    void this.soloResumable?.cancel();
+    void this.soloResumable?.cancel().catch((err) => console.error('Could not abort upload on page exit', err));
     this.soloResumable = null;
     void this.sessions.unsubscribe(this.channel);
     this.channel = null;
@@ -216,6 +228,15 @@ export class HostComponent implements OnInit, OnDestroy {
   async copyLink(link: string): Promise<void> {
     const value = (link || '').trim();
     if (!value) return;
+    const session = this.session();
+    if (
+      value === this.shareLink &&
+      this.sessionId &&
+      session?.session_type === 'solo_recording' &&
+      session.student_upload_requested === true
+    ) {
+      if (!(await this.confirmShareLink())) return;
+    }
     try {
       await navigator.clipboard.writeText(value);
       this.copiedLink.set(value);
@@ -230,8 +251,108 @@ export class HostComponent implements OnInit, OnDestroy {
     }
   }
 
+  async doneWithShareLink(): Promise<void> {
+    if (!this.sessionId || this.confirmingShare() || this.cancelingShareSession()) return;
+    if (!(await this.confirmShareLink(true))) return;
+    const navigated = await this.router.navigate(['/workspace/sessions']);
+    if (!navigated) {
+      this.errorMessage = 'The link was confirmed, but the Sessions page could not be opened.';
+      this.cdr.markForCheck();
+    }
+  }
+
   goToWorkspace(): void {
     void this.router.navigate(['/workspace']);
+  }
+
+  async requestCancelShareLink(): Promise<void> {
+    if (!this.sessionId || this.cancelingShareSession() || this.confirmingShare()) return;
+    this.cancelShareError.set(null);
+    if (this.shareConfirmed()) {
+      this.showCancelShareConfirmation.set(true);
+      return;
+    }
+    await this.cancelShareLinkSession();
+  }
+
+  async cancelConfirmedShareLink(): Promise<void> {
+    if (!this.showCancelShareConfirmation()) return;
+    await this.cancelShareLinkSession();
+  }
+
+  closeCancelShareConfirmation(): void {
+    if (this.cancelingShareSession()) return;
+    this.showCancelShareConfirmation.set(false);
+    this.cancelShareError.set(null);
+  }
+
+  private async confirmShareLink(force = false): Promise<boolean> {
+    const sessionId = this.sessionId;
+    if (!sessionId) return false;
+    if (this.shareConfirmed() && !force) return true;
+    if (this.confirmingShare()) return false;
+
+    this.confirmingShare.set(true);
+    try {
+      const { data, error } = await this.supabase.auth.getSession();
+      if (error) throw error;
+      const accessToken = data.session?.access_token;
+      if (!accessToken) throw new Error('You must be signed in to confirm this upload link.');
+      await firstValueFrom(
+        this.http.post(
+          `${this.apiBaseUrl}/sessions/${encodeURIComponent(sessionId)}/confirm-share`,
+          {},
+          { headers: new HttpHeaders({ Authorization: `Bearer ${accessToken}` }) }
+        )
+      );
+      this.shareConfirmed.set(true);
+      this.session.update((session) => {
+        if (!session) return session;
+        return {
+          ...session,
+          link_shared_at: session.link_shared_at ?? new Date().toISOString(),
+        };
+      });
+      this.errorMessage = '';
+      return true;
+    } catch (err) {
+      console.error('[host] upload link confirmation failed', err);
+      this.errorMessage = errorMessage(err, 'Could not confirm the upload link.');
+      return false;
+    } finally {
+      this.confirmingShare.set(false);
+      this.cdr.markForCheck();
+    }
+  }
+
+  private async cancelShareLinkSession(): Promise<void> {
+    const sessionId = this.sessionId;
+    if (!sessionId || this.cancelingShareSession()) return;
+    this.cancelingShareSession.set(true);
+    this.cancelShareError.set(null);
+    try {
+      const { data, error } = await this.supabase.auth.getSession();
+      if (error) throw error;
+      const accessToken = data.session?.access_token;
+      if (!accessToken) throw new Error('You must be signed in to cancel this session.');
+      await firstValueFrom(
+        this.http.delete(
+          `${this.apiBaseUrl}/sessions/${encodeURIComponent(sessionId)}/cancel-unready`,
+          { headers: new HttpHeaders({ Authorization: `Bearer ${accessToken}` }) }
+        )
+      );
+      await this.teardownLobby();
+      this.resetToCreateState(false);
+      this.hostStep.set('choose-record-path');
+      this.soloEntry.set(null);
+      void this.loadPendingSoloCount();
+    } catch (err) {
+      console.error('[host] share-link session cancellation failed', err);
+      this.cancelShareError.set(errorMessage(err, 'Could not cancel this session.'));
+    } finally {
+      this.cancelingShareSession.set(false);
+      this.cdr.markForCheck();
+    }
   }
 
   chooseLive(): void {
@@ -242,7 +363,41 @@ export class HostComponent implements OnInit, OnDestroy {
     this.errorMessage = '';
     this.declinedNotice = false;
     this.hostStep.set('choose-record-path');
+    void this.loadPendingSoloCount();
     this.cdr.markForCheck();
+  }
+
+  private async loadPendingSoloCount(): Promise<void> {
+    const requestId = ++this.pendingCountRequest;
+    this.pendingSoloCount.set(null);
+    try {
+      const { data, error } = await this.supabase.auth.getSession();
+      if (error) throw error;
+      const accessToken = data.session?.access_token;
+      if (!accessToken) throw new Error('You must be signed in to load pending sessions.');
+      const result = await firstValueFrom(
+        this.http.get<{ count: number; max: number }>(
+          `${this.apiBaseUrl}/sessions/pending-count`,
+          { headers: new HttpHeaders({ Authorization: `Bearer ${accessToken}` }) }
+        )
+      );
+      if (
+        requestId === this.pendingCountRequest &&
+        Number.isFinite(result.count) &&
+        Number.isFinite(result.max) &&
+        result.count >= 0 &&
+        result.max > 0
+      ) {
+        this.pendingSoloCount.set({ count: result.count, max: result.max });
+      }
+    } catch (err) {
+      if (requestId === this.pendingCountRequest) {
+        console.warn('[host] pending solo session count failed', err);
+        this.pendingSoloCount.set(null);
+      }
+    } finally {
+      this.cdr.markForCheck();
+    }
   }
 
   /** Direct-join live room — no upload or accept step. */
@@ -413,7 +568,7 @@ export class HostComponent implements OnInit, OnDestroy {
     const input = event.target as HTMLInputElement;
     const next = input.files?.[0] ?? null;
     if (next !== this.selectedSoloFile) {
-      void this.soloResumable?.cancel();
+      void this.soloResumable?.cancel().catch((err) => console.error('Could not abort previous upload', err));
       this.soloResumable = null;
       this.soloUploadPaused.set(false);
       this.soloUploadProgress.set(0);
@@ -441,7 +596,13 @@ export class HostComponent implements OnInit, OnDestroy {
 
   /** Clear selection and discard any partial server-side upload. */
   async cancelSoloFileSelection(): Promise<void> {
-    await this.soloResumable?.cancel();
+    try {
+      await this.soloResumable?.cancel();
+    } catch (err) {
+      this.errorMessage = err instanceof Error ? err.message : 'Could not cancel the upload.';
+      this.cdr.markForCheck();
+      return;
+    }
     this.soloResumable = null;
     this.uploadingSolo.set(false);
     this.soloUploadPaused.set(false);
@@ -453,7 +614,7 @@ export class HostComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  uploadSoloFromPc(): void {
+  async uploadSoloFromPc(): Promise<void> {
     if (!this.selectedSoloFile || !this.sessionId) return;
     if (this.uploadingSolo()) return;
 
@@ -463,16 +624,35 @@ export class HostComponent implements OnInit, OnDestroy {
     this.soloUploadPaused.set(false);
 
     if (!this.soloResumable || this.soloResumable.file !== this.selectedSoloFile) {
-      this.soloResumable = this.resumableUploads.createSession({
-        apiBaseUrl: this.apiBaseUrl,
-        sessionId,
-        file: this.selectedSoloFile,
-        onProgress: (pct) => {
-          this.soloUploadProgress.set(pct);
-          this.cdr.markForCheck();
-        },
-      });
-      this.soloUploadProgress.set(0);
+      try {
+        const { data, error } = await this.supabase.auth.getSession();
+        if (error) throw error;
+        const accessToken = data.session?.access_token;
+        if (!accessToken) throw new Error('You must be signed in to upload this video.');
+
+        this.soloResumable = this.resumableUploads.createSession({
+          apiBaseUrl: this.apiBaseUrl,
+          sessionId,
+          resourcePath: `/r2/sessions/${sessionId}`,
+          file: this.selectedSoloFile,
+          authorizationToken: accessToken,
+          directMultipart: true,
+          onProgress: (pct) => {
+            this.soloUploadProgress.set(pct);
+            this.cdr.markForCheck();
+          },
+        });
+        this.soloUploadProgress.set(0);
+      } catch (err) {
+        console.error('Could not authenticate solo PC upload', err);
+        this.uploadingSolo.set(false);
+        this.errorMessage =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : 'Could not authenticate this upload. Please try again.';
+        this.cdr.markForCheck();
+        return;
+      }
     }
 
     this.cdr.markForCheck();
@@ -490,7 +670,11 @@ export class HostComponent implements OnInit, OnDestroy {
         }
         this.soloResumable = null;
         this.soloUploadPaused.set(false);
-        void this.finishSoloCoachUpload(sessionId, result.video_url || result.url);
+        void this.finishSoloCoachUpload(
+          sessionId,
+          result.video_url || result.url,
+          result.storage_provider === 'cloudflare_r2'
+        );
       },
       (err) => {
         console.error('Solo upload failed', err);
@@ -507,7 +691,8 @@ export class HostComponent implements OnInit, OnDestroy {
 
   private async finishSoloCoachUpload(
     sessionId: string,
-    videoUrlOrFilename: string | undefined
+    videoUrlOrFilename: string | undefined,
+    sessionAlreadyCommitted = false
   ): Promise<void> {
     if (!videoUrlOrFilename) {
       this.uploadingSolo.set(false);
@@ -516,18 +701,24 @@ export class HostComponent implements OnInit, OnDestroy {
       return;
     }
 
-    const videoUrl = videoUrlOrFilename.startsWith('http')
-      ? videoUrlOrFilename
-      : `${this.apiBaseUrl}/sessions/${sessionId}/video/${videoUrlOrFilename}`;
     try {
-      const updated = await this.sessions.markCoachSoloUploadComplete({
-        sessionId,
-        videoUrl,
-        durationSeconds: this.videoDurationSec(),
-      });
+      const updated = sessionAlreadyCommitted
+        ? await this.sessions.getSession(sessionId)
+        : await this.sessions.markCoachSoloUploadComplete({
+            sessionId,
+            videoUrl: videoUrlOrFilename.startsWith('http')
+              ? videoUrlOrFilename
+              : `${this.apiBaseUrl}/sessions/${sessionId}/video/${videoUrlOrFilename}`,
+            durationSeconds: this.videoDurationSec(),
+          });
+      if (!updated) throw new Error('The completed session could not be loaded.');
       this.session.set(updated);
       this.uploadingSolo.set(false);
       this.soloUploadPaused.set(false);
+      if (updated.session_type === 'live') {
+        await this.enterIncomingLobby(updated);
+        return;
+      }
       await this.teardownLobby();
 
       // Team Path A: stay on Host with share link / invites + Proceed.
@@ -648,6 +839,7 @@ export class HostComponent implements OnInit, OnDestroy {
       this.sessionId = created.id;
       this.shareLink = `${window.location.origin}/upload/${this.sessionId}`;
       this.session.set(created);
+      this.shareConfirmed.set(!!created.link_shared_at);
       this.hostStep.set('session');
       this.startRealtime(created.id);
     } finally {
@@ -808,6 +1000,7 @@ export class HostComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
 
     try {
+      if (this.sessionType() === 'live' && !this.session()?.video_url) throw new Error('Wait for gameplay to be ready.');
       await this.sessions.updateStatus(this.sessionId, 'live');
       await this.teardownLobby();
       await this.router.navigate(['/session', this.sessionId, 'host-live']);
@@ -889,6 +1082,10 @@ export class HostComponent implements OnInit, OnDestroy {
       const row = await this.sessions.getSession(sessionId);
       if (row) {
         this.session.set(row);
+        if (row.session_type === 'solo_recording' && row.status === 'uploading') {
+          this.soloEntry.set(row.student_upload_requested ? 'share' : 'coach-upload');
+        }
+        this.shareConfirmed.set(!!row.link_shared_at);
         if (row.status === 'live') {
           if (this.isStudentUploadSolo(row)) {
             await this.requestUploadedSoloAutoStart(sessionId);
@@ -913,6 +1110,7 @@ export class HostComponent implements OnInit, OnDestroy {
     void this.sessions.unsubscribe(this.channel);
     this.channel = this.sessions.subscribeToSession(sessionId, (updated) => {
       this.session.set(updated);
+      this.shareConfirmed.update((confirmed) => confirmed || !!updated.link_shared_at);
       if (updated.status === 'live') {
         if (this.isStudentUploadSolo(updated)) {
           void this.requestUploadedSoloAutoStart(sessionId);
@@ -1078,13 +1276,16 @@ export class HostComponent implements OnInit, OnDestroy {
     this.sessionId = null;
     this.shareLink = '';
     this.session.set(null);
+    this.shareConfirmed.set(false);
+    this.showCancelShareConfirmation.set(false);
+    this.cancelShareError.set(null);
     this.creating = false;
     this.deciding = false;
     this.declinedNotice = showDeclinedNotice;
     this.errorMessage = '';
     this.hostStep.set('choose-mode');
     this.soloEntry.set(null);
-    void this.soloResumable?.cancel();
+    void this.soloResumable?.cancel().catch((err) => console.error('Could not abort upload while resetting host', err));
     this.soloResumable = null;
     this.selectedSoloFile = null;
     this.uploadingSolo.set(false);

@@ -6,19 +6,26 @@ import { RealtimeChannel } from '@supabase/supabase-js';
 import { AuthService } from '../auth/auth.service';
 import { errorMessage } from '../supabase/supabase-error';
 import { SessionType } from '../sessions/session.model';
+import { SessionsService } from '../sessions/sessions.service';
+import { SoloReviewStateService } from '../session/solo-review-state.service';
+import { ConnectedStudentsInviteComponent } from '../session/connected-students-invite.component';
 import {
   CoachPendingSoloSession,
   CoachSessionStatistics,
   CoachSessionStatsPeriod,
   CoachSessionsPageData,
+  CoachReceivedGameplaySubmission,
   CoachWorkspaceSession,
 } from './workspace.model';
 import { WorkspaceService } from './workspace.service';
 
+// Keep in sync with EXPIRY_HOURS in the backend's web_app.py.
+const EXPIRY_HOURS = 48;
+
 @Component({
   selector: 'app-workspace-sessions',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, ConnectedStudentsInviteComponent],
   templateUrl: './workspace-sessions.component.html',
   styleUrl: './workspace-sessions.component.css',
 })
@@ -26,11 +33,15 @@ export class WorkspaceSessionsComponent implements OnInit, OnDestroy {
   private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
   private readonly workspace = inject(WorkspaceService);
+  private readonly sessions = inject(SessionsService);
+  private readonly soloReview = inject(SoloReviewStateService);
 
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
   readonly unreadySessions = signal<CoachPendingSoloSession[]>([]);
   readonly readySessions = signal<CoachPendingSoloSession[]>([]);
+  readonly receivedGameplaySubmissions = signal<CoachReceivedGameplaySubmission[]>([]);
+  readonly savedPausedSessions = signal<CoachWorkspaceSession[]>([]);
   readonly recentSessions = signal<CoachWorkspaceSession[]>([]);
   readonly recentPage = signal(1);
   readonly recentSessionCount = signal(0);
@@ -43,11 +54,31 @@ export class WorkspaceSessionsComponent implements OnInit, OnDestroy {
   readonly cancelSessionId = signal<string | null>(null);
   readonly cancellingSessionId = signal<string | null>(null);
   readonly cancelError = signal<string | null>(null);
+  readonly cancellingReadySession = signal(false);
+  readonly readyCancelReason = signal('');
+  readonly continueError = signal<string | null>(null);
+  readonly workspaceNotice = signal<string | null>(null);
+  readonly continuingSessionId = signal<string | null>(null);
+  readonly dismissingSessionId = signal<string | null>(null);
+  readonly dismissError = signal<string | null>(null);
+  readonly removeSessionId = signal<string | null>(null);
+  readonly removingSessionId = signal<string | null>(null);
+  readonly removeError = signal<string | null>(null);
+  readonly finishingSessionId = signal<string | null>(null);
+  readonly finishError = signal<string | null>(null);
+  readonly finishedReview = signal<{ link: string; message: string; sessionId: string } | null>(null);
+  readonly shareCopyError = signal<string | null>(null);
+  readonly countdownNow = signal(Date.now());
   private channel: RealtimeChannel | null = null;
+  private submissionChannel: RealtimeChannel | null = null;
+  private countdownTimer: ReturnType<typeof setInterval> | null = null;
   private loadVersion = 0;
   private statisticsVersion = 0;
 
   ngOnInit(): void {
+    const notice = typeof window !== 'undefined' ? window.history.state?.workspaceNotice : null;
+    if (typeof notice === 'string') this.workspaceNotice.set(notice);
+    this.countdownTimer = setInterval(() => this.countdownNow.set(Date.now()), 60_000);
     const coachId = this.auth.user()?.id;
     if (!coachId) {
       this.error.set('You must be signed in as a coach.');
@@ -59,12 +90,20 @@ export class WorkspaceSessionsComponent implements OnInit, OnDestroy {
       coachId,
       () => void this.load(false)
     );
+    this.submissionChannel = this.workspace.subscribeToReceivedGameplaySubmissions(
+      coachId,
+      () => void this.load(false)
+    );
     void this.load();
   }
 
   ngOnDestroy(): void {
     void this.workspace.removeChannel(this.channel);
+    void this.workspace.removeChannel(this.submissionChannel);
     this.channel = null;
+    this.submissionChannel = null;
+    if (this.countdownTimer != null) clearInterval(this.countdownTimer);
+    this.countdownTimer = null;
   }
 
   async load(showLoading = true): Promise<void> {
@@ -79,14 +118,16 @@ export class WorkspaceSessionsComponent implements OnInit, OnDestroy {
     if (showLoading) this.loading.set(true);
     this.error.set(null);
     try {
-      const [sessions, page] = await Promise.all([
+      const [sessions, page, , submissions] = await Promise.all([
         this.workspace.listPendingSoloSessions(coachId),
         this.loadSessionsPage(coachId, this.recentPage()),
         this.loadStatistics(coachId),
+        this.workspace.listReceivedGameplaySubmissions(coachId),
       ]);
       if (version !== this.loadVersion) return;
       this.unreadySessions.set(sessions.unready);
       this.readySessions.set(sessions.ready);
+      this.receivedGameplaySubmissions.set(submissions);
       this.setHistoryPage(page);
     } catch (err) {
       if (version !== this.loadVersion) return;
@@ -107,6 +148,7 @@ export class WorkspaceSessionsComponent implements OnInit, OnDestroy {
   }
 
   private setHistoryPage(page: CoachSessionsPageData): void {
+    this.savedPausedSessions.set(page.continueSessions);
     this.recentSessions.set(page.recentSessions);
     this.recentSessionCount.set(page.recentSessionCount);
     this.recentPageSize.set(page.recentPageSize);
@@ -187,32 +229,229 @@ export class WorkspaceSessionsComponent implements OnInit, OnDestroy {
     }
   }
 
+  async reviewGameplaySubmission(submissionId: string): Promise<void> {
+    if (this.startingSessionId()) return;
+    this.startingSessionId.set(submissionId);
+    try {
+      const sessionId = await this.workspace.openGameplaySubmissionReview(submissionId);
+      const navigated = await this.router.navigate(['/session', sessionId, 'host-live']);
+      if (!navigated) this.error.set('Could not open this gameplay. Try again.');
+    } catch (err) {
+      console.error('[workspace] gameplay review open failed', err);
+      this.error.set(errorMessage(err, 'Could not open this gameplay. Try again.'));
+    } finally {
+      this.startingSessionId.set(null);
+    }
+  }
+
+  async dismissExpiredReadySession(sessionId: string): Promise<void> {
+    if (this.dismissingSessionId()) return;
+    this.dismissError.set(null);
+    this.dismissingSessionId.set(sessionId);
+    try {
+      await this.workspace.dismissExpiredReadySoloSession(sessionId);
+      this.readySessions.update((sessions) =>
+        sessions.filter((session) => session.sessionId !== sessionId)
+      );
+      await this.load(false);
+    } catch (err) {
+      console.error('[workspace] expired Ready session dismissal failed', err);
+      this.dismissError.set(this.dismissRequestError(err));
+      await this.load(false);
+    } finally {
+      this.dismissingSessionId.set(null);
+    }
+  }
+
+  dismissWorkspaceNotice(): void {
+    this.workspaceNotice.set(null);
+  }
+
+  async continueSession(sessionId: string): Promise<void> {
+    if (this.continuingSessionId()) return;
+    this.continueError.set(null);
+    this.continuingSessionId.set(sessionId);
+    try {
+      const newSessionId = await this.workspace.continueSavedSoloSession(sessionId);
+      const navigated = await this.router.navigate(['/session', newSessionId, 'host-live']);
+      if (!navigated) {
+        this.continueError.set('This session can no longer be continued.');
+        this.continuingSessionId.set(null);
+        await this.load(false);
+      }
+    } catch (err) {
+      console.error('[workspace] saved solo session continuation failed', err);
+      this.continueError.set('This session can no longer be continued.');
+      this.continuingSessionId.set(null);
+      await this.load(false);
+    }
+  }
+
+  requestRemovePausedSession(sessionId: string): void {
+    if (this.removingSessionId() || this.finishingSessionId() || this.continuingSessionId()) return;
+    this.removeError.set(null);
+    this.removeSessionId.set(sessionId);
+  }
+
+  closeRemoveDialog(): void {
+    if (this.removingSessionId()) return;
+    this.removeSessionId.set(null);
+    this.removeError.set(null);
+  }
+
+  async confirmRemovePausedSession(): Promise<void> {
+    const sessionId = this.removeSessionId();
+    if (!sessionId || this.removingSessionId()) return;
+    this.removingSessionId.set(sessionId);
+    this.removeError.set(null);
+    try {
+      await this.workspace.discardPausedRecordSession(sessionId);
+      this.removeSessionId.set(null);
+      await this.load(false);
+    } catch (err) {
+      console.error('[workspace] paused Record session removal failed', err);
+      this.removeError.set(errorMessage(err, 'Could not remove this session.'));
+    } finally {
+      this.removingSessionId.set(null);
+    }
+  }
+
+  async finishPausedSession(sessionId: string): Promise<void> {
+    if (this.finishingSessionId() || this.removingSessionId() || this.continuingSessionId()) return;
+    this.finishingSessionId.set(sessionId);
+    this.finishError.set(null);
+    this.shareCopyError.set(null);
+    try {
+      const session = await this.sessions.getSession(sessionId);
+      const state = session?.review_state;
+      if (
+        !session ||
+        session.session_type !== 'solo_recording' ||
+        session.status !== 'live' ||
+        state?.pauseUsed !== true ||
+        state.sessionPaused !== true ||
+        !state.continueLaterSavedAt ||
+        state.endedAt ||
+        state.continuedTo ||
+        !session.narration_video_url?.trim()
+      ) {
+        throw new Error('This paused session can no longer be finished.');
+      }
+
+      const link = this.sessions.playerReviewLink(sessionId);
+      if (!link) throw new Error('Could not generate the review link.');
+
+      const durationSeconds = Number(state.durationSeconds ?? session.duration_seconds ?? 0);
+      if (!Number.isFinite(durationSeconds)) {
+        throw new Error('Could not read the saved session duration.');
+      }
+
+      this.soloReview.begin(session);
+      await this.soloReview.finish(sessionId, durationSeconds);
+      await this.sessions.saveCoachingDuration(sessionId, durationSeconds);
+      const updated = await this.sessions.updateStatus(sessionId, 'reviewing', 'live');
+
+      const message = !updated.player_id
+        ? 'No student is attached to this session. Send this link to the student so they can view the review.'
+        : this.sessions.lastSoloNotifyError
+          ? 'Your review has been saved, but the student could not be notified. Send them this link so they can view the review.'
+          : 'Your review has been saved and the student has been notified. They can view it using this link.';
+      this.finishedReview.set({ link, message, sessionId });
+      await this.load(false);
+    } catch (err) {
+      console.error('[workspace] paused Record session finish failed', err);
+      this.finishError.set(errorMessage(err, 'Could not finish this session.'));
+    } finally {
+      this.finishingSessionId.set(null);
+    }
+  }
+
+  async copyFinishedReviewLink(): Promise<void> {
+    const link = this.finishedReview()?.link;
+    if (!link) return;
+    this.shareCopyError.set(null);
+    try {
+      await navigator.clipboard.writeText(link);
+    } catch (err) {
+      console.error('[workspace] review link copy failed', err);
+      this.shareCopyError.set('Could not copy the link. You can copy it from the field above.');
+    }
+  }
+
+  closeFinishedReview(): void {
+    this.finishedReview.set(null);
+    this.shareCopyError.set(null);
+  }
+
   requestCancelSession(sessionId: string): void {
     if (this.cancellingSessionId()) return;
     this.cancelError.set(null);
+    this.cancellingReadySession.set(false);
+    this.readyCancelReason.set('');
     this.cancelSessionId.set(sessionId);
+  }
+
+  requestCancelReadySession(sessionId: string): void {
+    if (this.cancellingSessionId() || this.isExpiredReadySession(
+      this.readySessions().find((session) => session.sessionId === sessionId)?.videoUploadedAt ?? null
+    )) return;
+    this.cancelError.set(null);
+    this.cancellingReadySession.set(true);
+    this.readyCancelReason.set('');
+    this.cancelSessionId.set(sessionId);
+  }
+
+  setReadyCancelReason(event: Event): void {
+    this.readyCancelReason.set((event.target as HTMLTextAreaElement).value);
+  }
+
+  readyCancelReasonIsValid(): boolean {
+    const length = Array.from(this.readyCancelReason().trim()).length;
+    return length >= 1 && length <= 300;
+  }
+
+  readyCancelReasonLength(): number {
+    return Array.from(this.readyCancelReason()).length;
   }
 
   closeCancelDialog(): void {
     if (this.cancellingSessionId()) return;
     this.cancelSessionId.set(null);
     this.cancelError.set(null);
+    this.cancellingReadySession.set(false);
+    this.readyCancelReason.set('');
   }
 
   async confirmCancelSession(): Promise<void> {
     const sessionId = this.cancelSessionId();
     if (!sessionId || this.cancellingSessionId()) return;
+    const readyCancel = this.cancellingReadySession();
+    const reason = this.readyCancelReason().trim();
+    const reasonLength = Array.from(reason).length;
+    if (readyCancel && (reasonLength < 1 || reasonLength > 300)) return;
     this.cancellingSessionId.set(sessionId);
     this.cancelError.set(null);
     try {
-      await this.workspace.cancelUnreadySoloSession(sessionId);
-      this.unreadySessions.update((sessions) =>
-        sessions.filter((session) => session.sessionId !== sessionId)
-      );
+      if (readyCancel) {
+        const notified = await this.workspace.cancelReadySoloSession(sessionId, reason);
+        this.readySessions.update((sessions) =>
+          sessions.filter((session) => session.sessionId !== sessionId)
+        );
+        if (!notified) {
+          this.workspaceNotice.set("Session cancelled, but we couldn't notify the student.");
+        }
+      } else {
+        await this.workspace.cancelUnreadySoloSession(sessionId);
+        this.unreadySessions.update((sessions) =>
+          sessions.filter((session) => session.sessionId !== sessionId)
+        );
+      }
       this.cancelSessionId.set(null);
+      this.cancellingReadySession.set(false);
+      this.readyCancelReason.set('');
       void this.load(false);
     } catch (err) {
-      console.error('[workspace] pending solo session cancellation failed', err);
+      console.error('[workspace] solo session cancellation failed', err);
       this.cancelError.set(this.cancelRequestError(err));
       await this.load(false);
     } finally {
@@ -226,6 +465,62 @@ export class WorkspaceSessionsComponent implements OnInit, OnDestroy {
 
   uploadedLabel(iso: string | null): string {
     return iso ? `Uploaded ${this.timeAgo(iso)}` : 'Uploaded earlier';
+  }
+
+  receivedLabel(iso: string): string {
+    const receivedAt = new Date(iso);
+    return Number.isFinite(receivedAt.getTime())
+      ? `Received ${receivedAt.toLocaleString()}`
+      : 'Received time unavailable';
+  }
+
+  expiryLabel(iso: string | null): string | null {
+    if (!iso) return null;
+    const uploadedAt = Date.parse(iso);
+    if (!Number.isFinite(uploadedAt)) return null;
+    return this.countdownLabel(uploadedAt + EXPIRY_HOURS * 60 * 60 * 1000);
+  }
+
+  isExpiredReadySession(iso: string | null): boolean {
+    if (!iso) return false;
+    const uploadedAt = Date.parse(iso);
+    return Number.isFinite(uploadedAt) &&
+      uploadedAt + EXPIRY_HOURS * 60 * 60 * 1000 <= this.countdownNow();
+  }
+
+  pausedExpiryLabel(iso: string | null): string | null {
+    if (!iso) return null;
+    const expiresAt = Date.parse(iso);
+    if (!Number.isFinite(expiresAt)) return null;
+    return this.countdownLabel(expiresAt);
+  }
+
+  pausedLabel(iso: string | null): string {
+    return iso ? `Paused ${this.timeAgo(iso)}` : 'Paused time unknown';
+  }
+
+  isPausedExpiryWarning(iso: string | null): boolean {
+    if (!iso) return false;
+    const expiresAt = Date.parse(iso);
+    return Number.isFinite(expiresAt) &&
+      expiresAt - this.countdownNow() < 6 * 60 * 60 * 1000;
+  }
+
+  private countdownLabel(expiresAt: number): string {
+    const remainingMs = expiresAt - this.countdownNow();
+    if (remainingMs <= 0) return 'Expired, removal pending';
+    const minutes = Math.ceil(remainingMs / 60_000);
+    const hoursLeft = Math.floor(minutes / 60);
+    const minutesLeft = minutes % 60;
+    return `${hoursLeft}h ${minutesLeft}m left`;
+  }
+
+  isExpiryWarning(iso: string | null): boolean {
+    if (!iso) return false;
+    const uploadedAt = Date.parse(iso);
+    if (!Number.isFinite(uploadedAt)) return false;
+    const remainingMs = uploadedAt + EXPIRY_HOURS * 60 * 60 * 1000 - this.countdownNow();
+    return remainingMs < 6 * 60 * 60 * 1000;
   }
 
   formatDuration(seconds: number | null): string | null {
@@ -243,6 +538,10 @@ export class WorkspaceSessionsComponent implements OnInit, OnDestroy {
 
   historyDuration(seconds: number | null): string {
     return this.formatDuration(seconds) ?? '—';
+  }
+
+  submissionDuration(seconds: number | null): string {
+    return this.formatDuration(seconds) ?? 'Duration unavailable';
   }
 
   coachingHours(seconds: number): string {
@@ -309,5 +608,18 @@ export class WorkspaceSessionsComponent implements OnInit, OnDestroy {
       return err.error.error.trim();
     }
     return errorMessage(err, 'Could not cancel this session.');
+  }
+
+  private dismissRequestError(err: unknown): string {
+    if (
+      err instanceof HttpErrorResponse &&
+      err.error &&
+      typeof err.error === 'object' &&
+      typeof err.error.error === 'string' &&
+      err.error.error.trim()
+    ) {
+      return err.error.error.trim();
+    }
+    return errorMessage(err, 'Could not dismiss this session.');
   }
 }

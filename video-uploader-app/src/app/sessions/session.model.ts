@@ -83,6 +83,10 @@ export interface SoloReviewState {
   pauseUsed?: boolean;
   pausedAt?: string | null;
   pauseExpiresAt?: string | null;
+  continueLaterSavedAt?: string | null;
+  partNumber?: number;
+  continuedFrom?: string | null;
+  continuedTo?: string | null;
   playbackRate: number;
   seeks: Array<{ at: string; currentTime: number }>;
   strokes: SoloReviewStroke[];
@@ -117,6 +121,7 @@ export interface ReviewSession {
   video_uploaded_at: string | null;
   /** True for student share-upload sessions; null is reserved for legacy unknown intent. */
   student_upload_requested: boolean | null;
+  link_shared_at?: string | null;
   /**
    * Coaching call length in seconds (voice connected / solo open → End Session).
    * Legacy rows may still hold VOD length until a later session overwrites them.

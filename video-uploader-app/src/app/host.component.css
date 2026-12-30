@@ -386,6 +386,58 @@
   cursor: not-allowed;
 }
 
+.share-session-actions,
+.share-cancel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.cta-button--destructive {
+  background: transparent;
+  color: var(--accent-primary, #dc2626);
+  border: 1px solid var(--accent-primary, #dc2626);
+}
+
+.cta-button--destructive:hover:not(:disabled) {
+  background: var(--accent-primary, #dc2626);
+  color: #fff;
+}
+
+.share-cancel-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.share-cancel-dialog {
+  width: min(100%, 30rem);
+  padding: clamp(1.25rem, 3vw, 2rem);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card, 14px);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0, 0, 0, 0.45));
+}
+
+.share-cancel-title {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.share-cancel-desc {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.9rem;
+  margin: 0.75rem 0 0;
+}
+
 .mode-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -438,6 +490,27 @@
 .mode-card:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+.pending-count-pill {
+  position: absolute;
+  top: 0.85rem;
+  right: 0.9rem;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-surface-alt);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.pending-count-pill--full {
+  border-color: var(--accent-primary, #dc2626);
+  background: var(--bg-surface-alt);
+  color: var(--accent-primary, #dc2626);
 }
 
 .mode-icon {
@@ -723,6 +796,3 @@
     transform: none;
   }
 }
-
-
-

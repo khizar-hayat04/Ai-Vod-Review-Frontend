@@ -1,5 +1,5 @@
 <div class="guest-shell">
-  <header class="brand-header">Elusive</header>
+  <header class="brand-header">VODly</header>
 
   <section class="page-hero">
     <p class="eyebrow">UPLOAD</p>
@@ -7,11 +7,20 @@
   </section>
 
   <section class="guest-panel">
+    @if (sessionId) {
+      <app-replay-preparation [sessionId]="sessionId"
+        (modeChange)="replayMode = $event" (preparationChange)="updatePreparation($event)" />
+    }
+    @if (preparation?.preparing) {
+      <p role="status">The coach is preparing the session.</p>
+    } @else if (preparation?.ready && preparation?.state !== 'live') {
+      <p role="status">Waiting for the coach to start.</p>
+    }
     <p *ngIf="sessionId && uploadLinkStatus === 'checking'" class="status-label">
       Checking upload link…
     </p>
 
-    <p *ngIf="sessionId && uploadLinkStatus === 'inactive'" class="error-message">
+    <p *ngIf="sessionId && !preparation && uploadLinkStatus === 'inactive'" class="error-message">
       {{ errorMessage || 'This upload link is no longer active.' }}
     </p>
 
@@ -19,13 +28,13 @@
       {{ errorMessage }}
     </p>
 
-    <ng-container *ngIf="uploadState !== 'done' && sessionId && uploadLinkStatus === 'active'">
+    <ng-container *ngIf="uploadState !== 'done' && sessionId && !replayMode && !preparation?.preparing && !preparation?.ready && (uploadLinkStatus === 'active' || preparation?.state === 'uploading')">
       <div class="file-pick">
           <input
             #fileInput
             class="file-pick-native"
             type="file"
-            accept="video/*"
+            accept="video/mp4,.mp4"
             (change)="onFileSelected($event)"
             [disabled]="uploadState === 'uploading'"
             tabindex="-1"
@@ -63,7 +72,13 @@
                 (click)="upload()"
                 [disabled]="!selectedFile"
               >
-                {{ uploadState === 'paused' ? 'Resume' : 'Upload' }}
+                {{
+                  uploadState === 'paused'
+                    ? 'Resume'
+                    : uploadState === 'error'
+                      ? 'Retry upload'
+                      : 'Upload'
+                }}
               </button>
               <button
                 *ngIf="selectedFile || uploadState === 'error' || uploadState === 'paused'"

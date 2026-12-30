@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Folder test</title>
+<button id="pick">Pick recordings folder</button>
+<p id="msg"></p>
+<ul id="list"></ul>
+<video id="player" controls width="480" hidden></video>
+<script>
+const EXT = ['.mp4', '.mkv', '.mov', '.webm', '.avi'];
+const msg = document.getElementById('msg');
+
+async function walk(dir, depth, out) {
+  for await (const [name, handle] of dir.entries()) {
+    if (handle.kind === 'file') {
+      if (EXT.some(e => name.toLowerCase().endsWith(e))) out.push(handle);
+    } else if (depth > 0) {
+      await walk(handle, depth - 1, out);
+    }
+  }
+}
+
+document.getElementById('pick').onclick = async () => {
+  if (!('showDirectoryPicker' in window)) { msg.textContent = 'Not supported here'; return; }
+  try {
+    const dir = await showDirectoryPicker({ startIn: 'videos' });
+    const handles = [];
+    await walk(dir, 2, handles);
+    const files = [];
+    for (const h of handles) files.push(await h.getFile());
+    files.sort((a, b) => b.lastModified - a.lastModified);
+    msg.textContent = files.length + ' video files found';
+    const list = document.getElementById('list');
+    list.innerHTML = '';
+    for (const f of files.slice(0, 20)) {
+      const li = document.createElement('li');
+      li.textContent = f.name + ' · ' + (f.size / 1048576).toFixed(0) + ' MB · ' + new Date(f.lastModified).toLocaleString() + ' ';
+      const prev = document.createElement('button');
+      prev.textContent = 'Preview';
+      prev.onclick = () => {
+        const p = document.getElementById('player');
+        p.hidden = false;
+        p.src = URL.createObjectURL(f);
+        p.play().catch(() => {});
+      };
+      const send = document.createElement('button');
+      send.textContent = 'Send (fake)';
+      send.onclick = () => alert('Would upload ' + f.name);
+      li.append(prev, send);
+      list.append(li);
+    }
+  } catch (e) { msg.textContent = e.name + ': ' + e.message; }
+};
+</script>

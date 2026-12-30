@@ -1,10 +1,11 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { SupabaseService } from '../supabase/supabase.service';
 import {
   AppNotification,
   NotificationPayload,
   NotificationType,
+  isUnreadNotification,
 } from './notification.model';
 
 type NotificationRow = {
@@ -20,6 +21,7 @@ type NotificationRow = {
 @Injectable({ providedIn: 'root' })
 export class NotificationsService {
   private readonly supabase = inject(SupabaseService).client;
+  readonly unreadCount = signal(0);
 
   async listForUser(userId: string, limit = 40): Promise<AppNotification[]> {
     const { data, error } = await this.supabase
@@ -35,6 +37,26 @@ export class NotificationsService {
       .map((row) => this.mapRow(row));
   }
 
+  async listHistoryPage(
+    userId: string,
+    offset: number,
+    limit: number,
+    unreadOnly: boolean
+  ): Promise<AppNotification[]> {
+    let query = this.supabase
+      .from('notifications')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limit - 1);
+    if (unreadOnly) {
+      query = query.is('read_at', null).is('dismissed_at', null);
+    }
+    const { data, error } = await query;
+    if (error) throw error;
+    return ((data as NotificationRow[]) ?? []).map((row) => this.mapRow(row));
+  }
+
   async countUnread(userId: string): Promise<number> {
     const { count, error } = await this.supabase
       .from('notifications')
@@ -43,7 +65,9 @@ export class NotificationsService {
       .is('read_at', null)
       .is('dismissed_at', null);
     if (error) throw error;
-    return count ?? 0;
+    const unreadCount = count ?? 0;
+    this.unreadCount.set(unreadCount);
+    return unreadCount;
   }
 
   async markAllRead(userId: string): Promise<void> {
@@ -54,39 +78,68 @@ export class NotificationsService {
       .is('read_at', null)
       .is('dismissed_at', null);
     if (error) throw error;
+    this.unreadCount.set(0);
+  }
+
+  async markAllHistoryRead(userId: string): Promise<void> {
+    const { error } = await this.supabase
+      .from('notifications')
+      .update({ read_at: new Date().toISOString() })
+      .eq('user_id', userId)
+      .is('read_at', null)
+      .is('dismissed_at', null);
+    if (error) throw error;
+    this.unreadCount.set(0);
   }
 
   async markRead(notificationId: string, userId: string): Promise<void> {
-    const { error } = await this.supabase
+    const { data, error } = await this.supabase
       .from('notifications')
       .update({ read_at: new Date().toISOString() })
       .eq('id', notificationId)
       .eq('user_id', userId)
       .is('read_at', null)
-      .is('dismissed_at', null);
+      .select('dismissed_at')
+      .maybeSingle();
     if (error) throw error;
+    if (
+      data &&
+      isUnreadNotification({ readAt: null, dismissedAt: data.dismissed_at })
+    ) {
+      this.decrementUnreadCount(1);
+    }
   }
 
   async markSoloUploadReadyRead(sessionId: string, userId: string): Promise<void> {
-    const { error } = await this.supabase
+    const { data, error } = await this.supabase
       .from('notifications')
       .update({ read_at: new Date().toISOString() })
       .eq('user_id', userId)
       .eq('type', 'solo_upload_ready')
       .filter('payload->>session_id', 'eq', sessionId)
       .is('read_at', null)
-      .is('dismissed_at', null);
+      .is('dismissed_at', null)
+      .select('id');
     if (error) throw error;
+    this.decrementUnreadCount(data?.length ?? 0);
   }
 
   async dismiss(notificationId: string, userId: string): Promise<void> {
-    const { error } = await this.supabase
+    const { data, error } = await this.supabase
       .from('notifications')
       .update({ dismissed_at: new Date().toISOString() })
       .eq('id', notificationId)
       .eq('user_id', userId)
-      .is('dismissed_at', null);
+      .is('dismissed_at', null)
+      .select('read_at')
+      .maybeSingle();
     if (error) throw error;
+    if (
+      data &&
+      isUnreadNotification({ readAt: data.read_at, dismissedAt: null })
+    ) {
+      this.decrementUnreadCount(1);
+    }
   }
 
   /** Insert a notification for another user (RPC first, direct insert fallback). */
@@ -194,5 +247,11 @@ export class NotificationsService {
       dismissedAt: row.dismissed_at,
       createdAt: row.created_at,
     };
+  }
+
+  private decrementUnreadCount(amount: number): void {
+    if (amount > 0) {
+      this.unreadCount.update((count) => Math.max(0, count - amount));
+    }
   }
 }

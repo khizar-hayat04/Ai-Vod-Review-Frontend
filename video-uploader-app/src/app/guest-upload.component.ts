@@ -1,3 +1,4 @@
+import { ReplayPreparation, ReplayPreparationComponent } from './shared/replay-preparation.component';
 import {
   Component,
   OnInit,
@@ -22,7 +23,7 @@ import {
 @Component({
   selector: 'app-guest-upload',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, ReplayPreparationComponent],
   templateUrl: './guest-upload.component.html',
   styleUrl: './guest-upload.component.css'
 })
@@ -37,6 +38,8 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
 
   sessionId: string | null = null;
   selectedFile: File | null = null;
+  replayMode = false;
+  preparation: ReplayPreparation | null = null;
   uploadState: 'idle' | 'uploading' | 'paused' | 'done' | 'error' = 'idle';
   uploadProgress = 0;
   errorMessage = '';
@@ -60,6 +63,14 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
       this.uploadState = 'error';
       this.uploadLinkStatus = 'inactive';
     }
+  }
+
+  updatePreparation(preparation: ReplayPreparation): void {
+    this.preparation = preparation;
+    if (preparation.state === 'live' && preparation.ready && this.sessionId) {
+      void this.router.navigate(['/session', this.sessionId, 'watch']);
+    }
+    this.cdr.markForCheck();
   }
 
   private async checkUploadLink(sessionId: string): Promise<void> {
@@ -88,7 +99,7 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
     const input = event.target as HTMLInputElement;
     const next = input.files?.[0] ?? null;
     if (next !== this.selectedFile) {
-      void this.resumable?.cancel();
+      void this.resumable?.cancel().catch((err) => console.error('Could not abort previous upload', err));
       this.resumable = null;
       this.uploadProgress = 0;
       if (this.uploadState === 'paused' || this.uploadState === 'error') {
@@ -119,7 +130,15 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
 
   /** Clear selection and discard partial upload. */
   async cancelFileSelection(): Promise<void> {
-    await this.resumable?.cancel();
+    try {
+      await this.resumable?.cancel();
+    } catch (err) {
+      this.uploadState = 'error';
+      this.errorMessage =
+        err instanceof Error && err.message.trim() ? err.message : 'Could not cancel the upload.';
+      this.cdr.markForCheck();
+      return;
+    }
     this.resumable = null;
     this.uploadState = 'idle';
     this.uploadProgress = 0;
@@ -135,7 +154,7 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
     void this.cancelFileSelection();
   }
 
-  upload() {
+  async upload() {
     if (!this.selectedFile || !this.sessionId || this.uploadLinkStatus !== 'active') return;
     if (this.uploadState === 'uploading') return;
 
@@ -151,16 +170,29 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
     this.uploadState = 'uploading';
 
     if (!this.resumable || this.resumable.file !== this.selectedFile) {
-      this.resumable = this.resumableUploads.createSession({
-        apiBaseUrl: this.apiBaseUrl,
-        sessionId,
-        file: this.selectedFile,
-        onProgress: (pct) => {
-          this.uploadProgress = pct;
-          this.cdr.markForCheck();
-        },
-      });
-      this.uploadProgress = 0;
+      try {
+        const accessToken = await this.auth.getAccessToken();
+        if (!accessToken) throw new Error('You must be signed in to upload.');
+        this.resumable = this.resumableUploads.createSession({
+          apiBaseUrl: this.apiBaseUrl,
+          sessionId,
+          resourcePath: `/r2/sessions/${sessionId}`,
+          file: this.selectedFile,
+          authorizationToken: accessToken,
+          directMultipart: true,
+          onProgress: (pct) => {
+            this.uploadProgress = pct;
+            this.cdr.markForCheck();
+          },
+        });
+        this.uploadProgress = 0;
+      } catch (err) {
+        this.uploadState = 'error';
+        this.errorMessage =
+          err instanceof Error && err.message.trim() ? err.message : 'Could not authenticate this upload.';
+        this.cdr.markForCheck();
+        return;
+      }
     }
 
     this.cdr.markForCheck();
@@ -175,7 +207,12 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
           return;
         }
         this.resumable = null;
-        void this.finishUpload(sessionId, user.id, result.video_url || result.url);
+        void this.finishUpload(
+          sessionId,
+          user.id,
+          result.video_url || result.url,
+          result.storage_provider === 'cloudflare_r2'
+        );
       },
       (err) => {
         console.error('Upload failed', err);
@@ -195,7 +232,8 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
   private async finishUpload(
     sessionId: string,
     playerId: string,
-    videoUrlOrFilename: string | undefined
+    videoUrlOrFilename: string | undefined,
+    sessionAlreadyCommitted = false
   ): Promise<void> {
     if (!videoUrlOrFilename) {
       this.uploadState = 'error';
@@ -204,16 +242,21 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
       return;
     }
 
-    const videoUrl = videoUrlOrFilename.startsWith('http')
-      ? videoUrlOrFilename
-      : `${this.apiBaseUrl}/sessions/${sessionId}/video/${videoUrlOrFilename}`;
-
     try {
-      const updated = await this.sessions.markUploadComplete({ sessionId, playerId, videoUrl });
+      const updated = sessionAlreadyCommitted
+        ? await this.sessions.getSession(sessionId)
+        : await this.sessions.markUploadComplete({
+            sessionId,
+            playerId,
+            videoUrl: videoUrlOrFilename.startsWith('http')
+              ? videoUrlOrFilename
+              : `${this.apiBaseUrl}/sessions/${sessionId}/video/${videoUrlOrFilename}`,
+          });
+      if (!updated) throw new Error('The completed session could not be loaded.');
       this.uploadState = 'done';
       if (updated.session_type === 'solo_recording') {
         await this.router.navigate(['/session', sessionId, 'solo-waiting']);
-      } else {
+      } else if (updated.status === 'live') {
         await this.router.navigate(['/session', sessionId, 'watch']);
       }
     } catch (err) {
@@ -251,7 +294,7 @@ export class GuestUploadComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy() {
-    void this.resumable?.cancel();
+    void this.resumable?.cancel().catch((err) => console.error('Could not abort upload on page exit', err));
     this.resumable = null;
   }
 }

@@ -16,9 +16,11 @@ import {
   AppNotification,
   isSoloReviewReadyPayload,
   isTeamInvitePayload,
-  isTeamResponsePayload,
   isTeamReviewStartedPayload,
+  SoloSessionExpiringPayload,
   SoloUploadReadyPayload,
+  isUnreadNotification,
+  notificationBodyText,
 } from '../../notifications/notification.model';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { SessionsService } from '../../sessions/sessions.service';
@@ -53,7 +55,7 @@ export class AppHeaderComponent implements OnInit, OnDestroy {
   readonly isPlayer = computed(() => this.auth.role() === 'player');
   readonly menuOpen = signal(false);
   readonly bellOpen = signal(false);
-  readonly unreadCount = signal(0);
+  readonly unreadCount = this.notificationsApi.unreadCount;
   readonly notifications = signal<AppNotification[]>([]);
   readonly notificationsLoading = signal(false);
   readonly actionBusyId = signal<string | null>(null);
@@ -120,7 +122,7 @@ export class AppHeaderComponent implements OnInit, OnDestroy {
   private async refreshUnread(): Promise<void> {
     const userId = this.auth.user()?.id;
     if (!userId) {
-      this.unreadCount.set(0);
+      this.notificationsApi.unreadCount.set(0);
       return;
     }
     try {
@@ -152,15 +154,14 @@ export class AppHeaderComponent implements OnInit, OnDestroy {
       const list = await this.notificationsApi.listForUser(userId);
       this.notifications.set(list);
       await this.syncWatchLaterSaved(userId, list);
-      if (markRead && list.some((n) => !n.readAt)) {
+      if (markRead && list.some(isUnreadNotification)) {
         await this.notificationsApi.markAllRead(userId);
         this.notifications.set(
           list.map((n) => ({
             ...n,
-            readAt: n.readAt ?? new Date().toISOString(),
+            readAt: isUnreadNotification(n) ? new Date().toISOString() : n.readAt,
           }))
         );
-        this.unreadCount.set(0);
       }
     } catch (err) {
       console.warn('[header] load notifications failed', err);
@@ -193,18 +194,19 @@ export class AppHeaderComponent implements OnInit, OnDestroy {
   async dismissNotification(n: AppNotification): Promise<void> {
     const userId = this.auth.user()?.id;
     if (!userId) return;
-    const wasUnread = !n.readAt;
     this.notifications.update((list) => list.filter((row) => row.id !== n.id));
-    if (wasUnread) {
-      this.unreadCount.update((c) => Math.max(0, c - 1));
-    }
     try {
       await this.notificationsApi.dismiss(n.id, userId);
     } catch (err) {
       console.warn('[header] dismiss notification failed', err);
       await this.loadNotifications(false);
       await this.refreshUnread();
+      return;
     }
+  }
+
+  isUnread(n: AppNotification): boolean {
+    return isUnreadNotification(n);
   }
 
   isWatchLaterSaved(n: AppNotification): boolean {
@@ -279,7 +281,7 @@ export class AppHeaderComponent implements OnInit, OnDestroy {
   }
 
   async openSoloUploadSessions(n: AppNotification): Promise<void> {
-    if (!this.isSoloUploadReady(n)) return;
+    if (!this.isSoloUploadReady(n) && !this.isSoloSessionExpiring(n)) return;
     this.closeBell();
     const userId = this.auth.user()?.id;
     if (userId && !n.readAt) {
@@ -314,43 +316,48 @@ export class AppHeaderComponent implements OnInit, OnDestroy {
   }
 
   onNotificationClick(n: AppNotification): void {
-    if (this.isSoloReady(n)) {
+    if (n.type === 'solo_session_cancelled') {
+      void this.markNotificationReadOnly(n);
+    } else if (this.isSoloReady(n)) {
       void this.openSoloReview(n);
     } else if (this.isSoloUploadReady(n)) {
       void this.openSoloUploadSessions(n);
+    } else if (this.isSoloSessionExpiring(n)) {
+      void this.openSoloUploadSessions(n);
     } else if (this.isTeamReviewStarted(n)) {
       void this.joinTeamReviewSession(n);
+    } else if (n.type === 'connected_session_invite') {
+      void this.openConnectedSessionInvites(n);
+    }
+  }
+
+  private async openConnectedSessionInvites(n: AppNotification): Promise<void> {
+    if (this.auth.role() !== 'player') return;
+    await this.markNotificationReadOnly(n);
+    this.closeBell();
+    const navigated = await this.router.navigate(['/workspace/coaches']);
+    if (!navigated) {
+      console.warn('[header] could not open pending connected-session invitation');
+    }
+  }
+
+  private async markNotificationReadOnly(n: AppNotification): Promise<void> {
+    const userId = this.auth.user()?.id;
+    if (!userId || n.readAt) return;
+    try {
+      await this.notificationsApi.markRead(n.id, userId);
+      const readAt = new Date().toISOString();
+      this.notifications.update((list) =>
+        list.map((row) => row.id === n.id ? { ...row, readAt } : row)
+      );
+      await this.refreshUnread();
+    } catch (err) {
+      console.warn('[header] mark session cancellation notification read failed', err);
     }
   }
 
   notificationBody(n: AppNotification): string {
-    if (n.type === 'team_invite' && isTeamInvitePayload(n.payload)) {
-      return `Coach ${n.payload.coach_name} invited you to join team '${n.payload.team_name}'`;
-    }
-    if (n.type === 'team_response' && isTeamResponsePayload(n.payload)) {
-      const verb =
-        n.payload.response === 'accepted' ? 'accepted' : 'declined';
-      return `${n.payload.player_name} has ${verb} the invitation for your '${n.payload.team_name}' team.`;
-    }
-    if (n.type === 'solo_review_ready' && isSoloReviewReadyPayload(n.payload)) {
-      return `Your recorded review from Coach ${n.payload.coach_name} is ready!`;
-    }
-    if (this.isSoloUploadReady(n)) {
-      return `${n.payload.student_name} uploaded their video. Your session is ready to start.`;
-    }
-    if (
-      n.type === 'solo_session_expired' &&
-      typeof (n.payload as { coach_name?: unknown }).coach_name === 'string'
-    ) {
-      return `${(n.payload as { coach_name: string }).coach_name} couldn't start reviewing your video within 48 hours, so the upload was removed. You can send it again if you'd like.`;
-    }
-    if (n.type === 'team_review_started' && isTeamReviewStartedPayload(n.payload)) {
-      if (n.payload.live_watch_upload) {
-        return `Coach ${n.payload.coach_name} uploaded gameplay for your team's live-watch session — join to review`;
-      }
-      return `Coach ${n.payload.coach_name} started a Team VOD review session — join now`;
-    }
-    return 'Notification';
+    return notificationBodyText(n);
   }
 
   isTeamInvite(n: AppNotification): boolean {
@@ -370,6 +377,18 @@ export class AppHeaderComponent implements OnInit, OnDestroy {
       n.type === 'solo_upload_ready' &&
       typeof (n.payload as Partial<SoloUploadReadyPayload>).session_id === 'string' &&
       typeof (n.payload as Partial<SoloUploadReadyPayload>).student_name === 'string'
+    );
+  }
+
+  isSoloSessionExpiring(
+    n: AppNotification
+  ): n is AppNotification & { payload: SoloSessionExpiringPayload } {
+    const payload = n.payload as Partial<SoloSessionExpiringPayload>;
+    return (
+      n.type === 'solo_session_expiring' &&
+      typeof payload.session_id === 'string' &&
+      typeof payload.student_name === 'string' &&
+      typeof payload.hours_left === 'number'
     );
   }
 

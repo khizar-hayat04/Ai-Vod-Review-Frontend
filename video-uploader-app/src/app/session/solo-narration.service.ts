@@ -38,6 +38,7 @@ export class SoloNarrationService {
   private screenSourceNode: MediaStreamAudioSourceNode | null = null;
   private screenGainNode: GainNode | null = null;
   private screenAudioEnabled = false;
+  private pausedRecordingInputTracks: Map<MediaStreamTrack, boolean> | null = null;
   private uploadSession: ReturnType<ResumableUploadService['createSession']> | null = null;
 
   async start(
@@ -107,9 +108,7 @@ export class SoloNarrationService {
       this.recordingMs.set(0);
       this.recordFrame();
       this.recordingMs.set(this.elapsedRecordingMs());
-      this.timer = setInterval(() => {
-        this.recordingMs.set(this.elapsedRecordingMs());
-      }, 250);
+      this.startRecordingTimer();
       this.recorder.ondataavailable = (event) => {
         if (event.data.size > 0) this.chunks.push(event.data);
       };
@@ -160,11 +159,15 @@ export class SoloNarrationService {
       this.recorder.pause();
     } catch (e) {
       console.warn('[solo-narration] MediaRecorder pause error', e);
+      return;
     }
+    this.pauseRecordingInputs();
     const now = Date.now();
     this.accumulatedMs += (now - this.lastUnpausedAt);
     this.recordingMs.set(this.accumulatedMs);
     this.isPaused.set(true);
+    if (this.timer != null) clearInterval(this.timer);
+    this.timer = null;
   }
 
   resume(): void {
@@ -173,10 +176,13 @@ export class SoloNarrationService {
       this.recorder.resume();
     } catch (e) {
       console.warn('[solo-narration] MediaRecorder resume error', e);
+      return;
     }
+    this.resumeRecordingInputs();
     this.lastUnpausedAt = Date.now();
     this.isPaused.set(false);
     this.recordingMs.set(this.elapsedRecordingMs());
+    this.startRecordingTimer();
   }
 
   /** Milliseconds of solo recording at this instant. Frozen while Pause Session is active. */
@@ -360,6 +366,36 @@ export class SoloNarrationService {
     return undefined;
   }
 
+  private startRecordingTimer(): void {
+    if (this.timer != null) return;
+    this.timer = setInterval(() => {
+      this.recordingMs.set(this.elapsedRecordingMs());
+    }, 250);
+  }
+
+  private pauseRecordingInputs(): void {
+    if (this.pausedRecordingInputTracks) return;
+    const tracks = [
+      ...(this.recorder?.stream.getTracks() ?? []),
+      ...(this.micStream?.getAudioTracks() ?? []),
+      ...(this.screenAudioStream?.getAudioTracks() ?? []),
+    ];
+    this.pausedRecordingInputTracks = new Map(
+      tracks.map((track) => [track, track.enabled])
+    );
+    for (const track of this.pausedRecordingInputTracks.keys()) {
+      track.enabled = false;
+    }
+  }
+
+  private resumeRecordingInputs(): void {
+    if (!this.pausedRecordingInputTracks) return;
+    this.pausedRecordingInputTracks.forEach((wasEnabled, track) => {
+      if (track.readyState !== 'ended') track.enabled = wasEnabled;
+    });
+    this.pausedRecordingInputTracks = null;
+  }
+
   private release(): void {
     if (this.animationFrame != null) cancelAnimationFrame(this.animationFrame);
     if (this.timer != null) clearInterval(this.timer);
@@ -367,6 +403,7 @@ export class SoloNarrationService {
     this.timer = null;
     this.micStream?.getTracks().forEach((track) => track.stop());
     this.micStream = null;
+    this.pausedRecordingInputTracks = null;
     this.audioContext?.close().catch(() => undefined);
     this.audioContext = null;
     this.micGain = null;

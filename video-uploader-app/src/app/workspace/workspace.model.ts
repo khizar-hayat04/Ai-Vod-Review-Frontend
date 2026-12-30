@@ -4,8 +4,15 @@ export interface WorkspaceStudent {
   playerId: string;
   displayName: string;
   sessionCount: number;
-  lastSessionAt: string;
+  lastSessionAt: string | null;
   noteBody: string;
+}
+
+export interface WorkspaceCoachConnectionPreview {
+  coachId: string;
+  displayName: string;
+  username: string | null;
+  avatarUrl: string | null;
 }
 
 export interface CoachPendingSoloSession {
@@ -16,6 +23,24 @@ export interface CoachPendingSoloSession {
   durationSeconds: number | null;
 }
 
+export interface StudentGameplaySubmission {
+  submissionId: string;
+  coachId: string;
+  coachName: string;
+  gameplayId: string;
+  filename: string;
+  submittedAt: string;
+}
+
+export interface CoachReceivedGameplaySubmission {
+  submissionId: string;
+  studentId: string;
+  studentName: string;
+  filename: string;
+  durationSeconds: number | null;
+  submittedAt: string;
+}
+
 /** One row on the coach Sessions page (continue or history). */
 export interface CoachWorkspaceSession {
   sessionId: string;
@@ -23,6 +48,8 @@ export interface CoachWorkspaceSession {
   sessionType: SessionType;
   createdAt: string;
   lastActivityAt: string;
+  pausedAt?: string | null;
+  partNumber?: number;
   durationSeconds: number | null;
   pauseExpiresAt: string | null;
   canResume: boolean;
@@ -119,7 +146,7 @@ export interface WorkspaceCoach {
   coachId: string;
   displayName: string;
   sessionCount: number;
-  lastSessionAt: string;
+  lastSessionAt: string | null;
 }
 
 /** Player-side mirror of WorkspaceStudentDetail for one coach pairing. */

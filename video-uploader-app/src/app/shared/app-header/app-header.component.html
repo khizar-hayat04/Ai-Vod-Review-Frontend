@@ -1,6 +1,6 @@
 <header class="app-header" [class.is-workspace]="isWorkspace">
   <a routerLink="/" class="brand-mark" routerLinkActive="is-active" [routerLinkActiveOptions]="{ exact: true }">
-    Elusive
+    VODly
   </a>
 
   <div class="header-right">
@@ -79,8 +79,8 @@
                 @for (n of notifications(); track n.id) {
                   <li
                     class="bell-item"
-                    [class.is-unread]="!n.readAt"
-                    [class.is-clickable]="isSoloReady(n) || isSoloUploadReady(n) || isTeamReviewStarted(n)"
+                    [class.is-unread]="isUnread(n)"
+                    [class.is-clickable]="isSoloReady(n) || isSoloUploadReady(n) || isTeamReviewStarted(n) || n.type === 'connected_session_invite' || n.type === 'solo_session_cancelled'"
                     (click)="onNotificationClick(n)"
                   >
                     <div class="bell-item-top">
@@ -142,6 +142,18 @@
                           (click)="saveWatchLater(n)"
                         >
                           {{ isWatchLaterSaved(n) ? 'Saved' : 'Watch Later' }}
+                        </button>
+                      </div>
+                    }
+
+                    @if (isSoloUploadReady(n)) {
+                      <div class="bell-actions" (click)="$event.stopPropagation()">
+                        <button
+                          type="button"
+                          class="bell-btn"
+                          (click)="openSoloUploadSessions(n)"
+                        >
+                          Open Coach Sessions
                         </button>
                       </div>
                     }
