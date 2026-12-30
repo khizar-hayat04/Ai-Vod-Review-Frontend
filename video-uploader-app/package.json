@@ -5,8 +5,13 @@
     "ng": "ng",
     "start": "ng serve",
     "build": "npx ng build",
+    "build:pages": "ng build --configuration production && node scripts/write-pages-runtime-config.mjs",
     "watch": "ng build --watch --configuration development",
     "test": "ng test"
+  },
+  "packageManager": "pnpm@11.10.0",
+  "engines": {
+    "node": "24.14.x"
   },
   "prettier": {
     "printWidth": 100,

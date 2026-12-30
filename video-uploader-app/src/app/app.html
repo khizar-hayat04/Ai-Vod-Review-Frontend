@@ -1,1 +1,12 @@
+@if (backendConnection.state() === 'connecting') {
+  <div class="backend-status-banner is-connecting" role="status" aria-live="polite">
+    <strong>Connecting to VODly…</strong>
+    <span>The free backend may be waking up. Its first response can take about a minute.</span>
+  </div>
+} @else if (backendConnection.state() === 'unavailable') {
+  <div class="backend-status-banner is-unavailable" role="alert">
+    <strong>VODly backend unavailable.</strong>
+    <span>It may be starting or restarting. Check the current action before retrying an upload or session change.</span>
+  </div>
+}
 <router-outlet></router-outlet>

@@ -1,6 +1,15 @@
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { Component, ElementRef, OnDestroy, OnInit, ViewChild, inject, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  AfterViewChecked,
+  OnDestroy,
+  OnInit,
+  ViewChild,
+  inject,
+  signal,
+} from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { AuthService } from '../auth/auth.service';
 import { API_BASE_URL } from '../api.config';
@@ -8,6 +17,7 @@ import { errorMessage } from '../supabase/supabase-error';
 import { ReviewSession } from '../sessions/session.model';
 import { SessionsService } from '../sessions/sessions.service';
 import { ResumableUploadService } from '../shared/resumable-upload.service';
+import { PrivateVideoAccessService } from '../shared/private-video-access.service';
 import { YouTubeVideoSource } from './video-source';
 
 @Component({
@@ -17,7 +27,7 @@ import { YouTubeVideoSource } from './video-source';
   templateUrl: './attach-gameplay.component.html',
   styleUrl: './attach-gameplay.component.css',
 })
-export class AttachGameplayComponent implements OnInit, OnDestroy {
+export class AttachGameplayComponent implements OnInit, OnDestroy, AfterViewChecked {
   @ViewChild('fileInput') fileInput?: ElementRef<HTMLInputElement>;
   @ViewChild('videoEl') videoEl?: ElementRef<HTMLVideoElement>;
   @ViewChild('youtubePreview') youtubePreview?: ElementRef<HTMLDivElement>;
@@ -27,6 +37,7 @@ export class AttachGameplayComponent implements OnInit, OnDestroy {
   private readonly auth = inject(AuthService);
   private readonly sessions = inject(SessionsService);
   private readonly uploads = inject(ResumableUploadService);
+  private readonly privateVideoAccess = inject(PrivateVideoAccessService);
 
   readonly loading = signal(true);
   readonly session = signal<ReviewSession | null>(null);
@@ -35,6 +46,7 @@ export class AttachGameplayComponent implements OnInit, OnDestroy {
   readonly uploading = signal(false);
   readonly progress = signal(0);
   readonly videoUrl = signal<string | null>(null);
+  readonly videoReference = signal<string | null>(null);
   readonly youtubeUrl = signal('');
   readonly youtubeVideoId = signal<string | null>(null);
   readonly draggingFile = signal(false);
@@ -46,16 +58,61 @@ export class AttachGameplayComponent implements OnInit, OnDestroy {
   readonly notified = signal(false);
   readonly copied = signal(false);
   readonly actionError = signal<string | null>(null);
-  private uploadSession: ReturnType<ResumableUploadService['createSession']> | null = null;
   private youtubeSource: YouTubeVideoSource | null = null;
+  private previewObjectUrl: string | null = null;
+  private stopPrivateVideoAccess: (() => void) | null = null;
+  private privateVideoAccessStarting = false;
+  private privateVideoAccessFailed = false;
+  private destroyed = false;
 
   ngOnInit(): void {
     void this.load();
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
     this.youtubeSource?.destroy();
     this.youtubeSource = null;
+    this.stopPrivateVideoAccess?.();
+    this.stopPrivateVideoAccess = null;
+    this.revokePreviewObjectUrl();
+  }
+
+  ngAfterViewChecked(): void {
+    const session = this.session();
+    const reference = this.videoReference();
+    const element = this.videoEl?.nativeElement;
+    if (
+      !session?.id ||
+      !element ||
+      !reference?.startsWith('r2://') ||
+      session.video_url !== reference ||
+      this.privateVideoAccessStarting ||
+      this.stopPrivateVideoAccess ||
+      this.privateVideoAccessFailed
+    ) {
+      return;
+    }
+    this.privateVideoAccessStarting = true;
+    void this.privateVideoAccess.attach(
+      session.id,
+      reference,
+      element,
+      (message) => this.error.set(message)
+    ).then(
+      (stop) => {
+        this.privateVideoAccessStarting = false;
+        if (this.destroyed) stop();
+        else this.stopPrivateVideoAccess = stop;
+      },
+      (error: unknown) => {
+        this.privateVideoAccessStarting = false;
+        this.privateVideoAccessFailed = true;
+        if (!this.destroyed) {
+          this.error.set(errorMessage(error, 'Could not load the saved private video.'));
+        }
+      }
+    );
   }
 
   async load(): Promise<void> {
@@ -72,6 +129,10 @@ export class AttachGameplayComponent implements OnInit, OnDestroy {
         throw new Error('Live Watch session not found.');
       }
       this.session.set(row);
+      if (row.video_url) {
+        this.videoReference.set(row.video_url);
+        this.videoUrl.set(row.video_url);
+      }
     } catch (err) {
       this.error.set(errorMessage(err, 'Could not open gameplay upload.'));
     } finally {
@@ -106,14 +167,15 @@ export class AttachGameplayComponent implements OnInit, OnDestroy {
   }
 
   clearSelectedFile(): void {
-    this.selectedFile.set(null);
+    this.setSelectedFile(null);
     if (this.fileInput?.nativeElement) this.fileInput.nativeElement.value = '';
-    this.error.set(null);
   }
 
   private setSelectedFile(file: File | null): void {
+    this.revokePreviewObjectUrl();
     this.selectedFile.set(file);
     this.videoUrl.set(null);
+    this.videoReference.set(null);
     this.youtubeVideoId.set(null);
     this.error.set(null);
   }
@@ -146,7 +208,10 @@ export class AttachGameplayComponent implements OnInit, OnDestroy {
     }
     this.loadingYouTube.set(true);
     this.error.set(null);
+    this.revokePreviewObjectUrl();
     this.selectedFile.set(null);
+    this.videoUrl.set(null);
+    this.videoReference.set(null);
     if (this.fileInput?.nativeElement) this.fileInput.nativeElement.value = '';
     this.youtubeVideoId.set(id);
     await new Promise((resolve) => setTimeout(resolve));
@@ -164,51 +229,74 @@ export class AttachGameplayComponent implements OnInit, OnDestroy {
     }
   }
 
-  upload(): void {
+  async upload(): Promise<void> {
     const file = this.selectedFile();
     const sessionId = this.session()?.id;
     if (!file || !sessionId || this.uploading()) return;
     this.uploading.set(true);
     this.error.set(null);
-    this.uploadSession = this.uploads.createSession({
-      apiBaseUrl: API_BASE_URL,
-      sessionId,
-      file,
-      onProgress: (value) => this.progress.set(value),
-    });
-    void this.uploadSession.start().then(
-      (result) => {
-        this.uploading.set(false);
-        if (!result) return;
-        const url = result.video_url || result.url;
-        this.videoUrl.set(url.startsWith('http') ? url : `${API_BASE_URL}/sessions/${sessionId}/video/${url}`);
-      },
-      (err) => {
-        this.uploading.set(false);
-        this.error.set(errorMessage(err, 'Upload failed.'));
-      }
-    );
+    try {
+      const accessToken = await this.auth.getAccessToken();
+      if (!accessToken) throw new Error('You must be signed in to upload this video.');
+      const uploadSession = this.uploads.createSession({
+        apiBaseUrl: API_BASE_URL,
+        sessionId,
+        resourcePath: `/r2/sessions/${sessionId}`,
+        file,
+        authorizationToken: accessToken,
+        directMultipart: true,
+        onProgress: (value) => this.progress.set(value),
+      });
+      void uploadSession.start().then(
+        (result) => {
+          this.uploading.set(false);
+          if (!result) return;
+          const reference = result.video_url || result.url;
+          this.videoReference.set(reference);
+          this.previewObjectUrl = URL.createObjectURL(file);
+          this.videoUrl.set(this.previewObjectUrl);
+        },
+        (err) => {
+          this.uploading.set(false);
+          this.error.set(errorMessage(err, 'Upload failed.'));
+        }
+      );
+    } catch (err) {
+      this.uploading.set(false);
+      this.error.set(errorMessage(err, 'Could not authenticate this upload.'));
+    }
   }
 
   async confirm(): Promise<void> {
     const sessionId = this.session()?.id;
-    const videoUrl = this.videoUrl();
+    const videoReference = this.videoReference();
     const youtubeVideoId = this.youtubeVideoId();
-    if (!sessionId || (!videoUrl && !youtubeVideoId) || this.saving()) return;
+    if (!sessionId || (!videoReference && !youtubeVideoId) || this.saving()) return;
     this.saving.set(true);
     this.error.set(null);
     try {
       if (youtubeVideoId) {
         await this.sessions.attachGameplayYouTube(sessionId, youtubeVideoId);
-      } else if (videoUrl) {
-        await this.sessions.attachGameplayVideo({ sessionId, videoUrl });
+      } else if (videoReference) {
+        await this.sessions.attachGameplayVideo({ sessionId, videoUrl: videoReference });
       }
       await this.openPostLoadOptions(sessionId);
+      this.revokePreviewObjectUrl();
     } catch (err) {
       this.error.set(errorMessage(err, 'Could not save the gameplay attachment.'));
     } finally {
       this.saving.set(false);
     }
+  }
+
+  private revokePreviewObjectUrl(): void {
+    if (this.previewObjectUrl) URL.revokeObjectURL(this.previewObjectUrl);
+    this.previewObjectUrl = null;
+  }
+
+  get previewVideoUrl(): string | null {
+    const url = this.videoUrl();
+    return url?.startsWith('r2://') ? null : url;
   }
 
   private async openPostLoadOptions(sessionId: string): Promise<void> {

@@ -60,7 +60,7 @@
     <section class="panel preview-panel">
       <p class="eyebrow">Gameplay ready</p>
       <h2>{{ youtubeVideoId() ? 'Review the YouTube match' : 'Review the uploaded match' }}</h2>
-      @if (videoUrl()) { <video #videoEl crossorigin="anonymous" class="preview-video" controls [src]="videoUrl()"></video> }
+      @if (videoUrl()) { <video #videoEl crossorigin="anonymous" class="preview-video" controls [src]="previewVideoUrl"></video> }
       @if (youtubeVideoId()) { <p class="page-desc">YouTube video loaded and ready to attach.</p> }
       <button type="button" class="cta-button" [disabled]="saving()" (click)="confirm()">
         {{ saving() ? 'Saving…' : 'Confirm & Attach' }}

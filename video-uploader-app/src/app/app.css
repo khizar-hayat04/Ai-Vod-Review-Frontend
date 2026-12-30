@@ -1,1 +1,20 @@
 ﻿
+﻿.backend-status-banner {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  justify-content: center;
+  padding: 0.7rem 1rem;
+  text-align: center;
+}
+
+.backend-status-banner.is-connecting {
+  background: #e8f2ff;
+  color: #15355a;
+}
+
+.backend-status-banner.is-unavailable {
+  background: #fff0e8;
+  color: #6b2915;
+}

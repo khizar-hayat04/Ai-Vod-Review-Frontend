@@ -9,6 +9,8 @@ import {
   inject,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { firstValueFrom } from 'rxjs';
 import { AuthService } from '../auth/auth.service';
 import { API_BASE_URL } from '../api.config';
 import { ExplanationDrawEventPayload } from '../sessions/explanation.model';
@@ -53,6 +55,7 @@ export class DrawToolbarComponent implements OnChanges, OnDestroy {
   private readonly explanations = inject(ExplanationsService);
   private readonly auth = inject(AuthService);
   private readonly soloNarration = inject(SoloNarrationService);
+  private readonly http = inject(HttpClient);
 
   currentTool: DrawToolbarTool = 'pen';
   readonly drawColors = [
@@ -379,28 +382,25 @@ export class DrawToolbarComponent implements OnChanges, OnDestroy {
     formData.append('file', blob, `explanation.${extension}`);
 
     const endpoint = `${API_BASE_URL}/sessions/${sessionId}/explanations/audio`;
-    let resp: Response;
+    const accessToken = await this.auth.getAccessToken();
+    if (!accessToken) throw new Error('Sign in before saving an explanation.');
+    let body: { url?: string; filename?: string; error?: string };
     try {
-      resp = await fetch(endpoint, { method: 'POST', body: formData });
-    } catch (networkErr) {
-      throw new Error(
-        `Audio upload network error: ${this.formatExplanationError(networkErr)}`
-      );
-    }
-
-    const rawText = await resp.text();
-    let body: { url?: string; filename?: string; error?: string } = {};
-    try {
-      body = rawText ? (JSON.parse(rawText) as typeof body) : {};
-    } catch {
-      body = { error: rawText.slice(0, 200) || undefined };
-    }
-
-    if (!resp.ok) {
-      throw new Error(
-        body.error ||
-          `Audio upload failed (${resp.status} ${resp.statusText || ''})`.trim()
-      );
+      body = await firstValueFrom(this.http.post<typeof body>(endpoint, formData, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }));
+    } catch (error) {
+      const responseBody =
+        error instanceof HttpErrorResponse && error.error && typeof error.error === 'object'
+          ? (error.error as { error?: unknown })
+          : null;
+      const message =
+        typeof responseBody?.error === 'string'
+          ? responseBody.error
+          : error instanceof HttpErrorResponse && error.status === 0
+            ? `Audio upload network error: ${this.formatExplanationError(error)}`
+            : this.formatExplanationError(error);
+      throw new Error(message);
     }
     if (body.url) return body.url;
     if (body.filename) {

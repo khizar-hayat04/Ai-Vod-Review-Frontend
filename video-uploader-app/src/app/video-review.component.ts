@@ -2754,7 +2754,7 @@ export class VideoReviewComponent implements AfterViewInit, OnDestroy, OnChanges
     const mediaDevices = navigator.mediaDevices;
     if (!mediaDevices?.getDisplayMedia || window.isSecureContext === false) {
       this.soloScreenShareError.set(
-        'Screen sharing requires HTTPS. Open this review through the ngrok HTTPS tunnel URL, not the LAN IP.'
+        'Screen sharing requires HTTPS. Open this review through the Pages URL (or localhost during development), not the LAN IP.'
       );
       return;
     }

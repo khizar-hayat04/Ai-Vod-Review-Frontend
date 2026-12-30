@@ -50,7 +50,7 @@ export class SoloNarrationService {
     if (this.recorder) return;
     if (!navigator.mediaDevices?.getUserMedia || window.isSecureContext === false) {
       throw new Error(
-        'Microphone access requires HTTPS. Open this review through the ngrok HTTPS tunnel URL, not the LAN IP.'
+        'Microphone access requires HTTPS. Open this review through the Pages URL (or localhost during development), not the LAN IP.'
       );
     }
     if (typeof MediaRecorder === 'undefined' || !HTMLCanvasElement.prototype.captureStream) {

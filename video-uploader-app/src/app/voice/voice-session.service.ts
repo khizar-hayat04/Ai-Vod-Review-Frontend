@@ -1,4 +1,5 @@
 import { Injectable, NgZone, inject, signal } from '@angular/core';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import DailyIframe, {
   DailyCall,
   DailyEventObjectParticipant,
@@ -8,7 +9,9 @@ import DailyIframe, {
   DailyEventObjectActiveSpeakerChange,
   DailyParticipantPermissionsCanSendValues,
 } from '@daily-co/daily-js';
+import { firstValueFrom } from 'rxjs';
 import { API_BASE_URL } from '../api.config';
+import { AuthService } from '../auth/auth.service';
 import { VOICE_ENABLED } from './voice.config';
 
 /** One currently-active screen-share track (local or remote). */
@@ -38,6 +41,8 @@ export class VoiceSessionService {
   /** session_id → HTMLAudioElement playing that remote participant's audio */
   private readonly remoteAudioEls = new Map<string, HTMLAudioElement>();
   private readonly zone = inject(NgZone);
+  private readonly http = inject(HttpClient);
+  private readonly auth = inject(AuthService);
 
   /** Mirrors voice.config — components use this to hide mic/volume UI. */
   readonly enabled = VOICE_ENABLED;
@@ -129,21 +134,15 @@ export class VoiceSessionService {
       }
 
       const endpoint = `${API_BASE_URL}/sessions/${args.sessionId}/voice-token`;
+      const accessToken = await this.auth.getAccessToken();
+      if (!accessToken) throw new Error('Sign in before joining voice.');
       console.log(`[voice:${role}] requesting meeting token`, {
         endpoint,
         sessionId: args.sessionId,
         userId: args.userId,
       });
 
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          user_id: args.userId,
-          user_name: args.userName || undefined,
-        }),
-      });
-      const body = (await resp.json().catch(() => ({}))) as {
+      let body: {
         url?: string;
         name?: string;
         token?: string;
@@ -152,9 +151,31 @@ export class VoiceSessionService {
         role?: string;
         error?: string;
       };
+      try {
+        body = await firstValueFrom(this.http.post<typeof body>(
+          endpoint,
+          {
+          user_id: args.userId,
+          user_name: args.userName || undefined,
+          },
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        ));
+      } catch (error) {
+        const responseBody =
+          error instanceof HttpErrorResponse && error.error && typeof error.error === 'object'
+            ? (error.error as { error?: unknown })
+            : null;
+        const message =
+          typeof responseBody?.error === 'string'
+            ? responseBody.error
+            : error instanceof Error
+              ? error.message
+              : 'Voice token request failed.';
+        throw new Error(message);
+      }
 
       console.log(`[voice:${role}] voice-token response`, {
-        status: resp.status,
+        status: 200,
         sessionIdSent: args.sessionId,
         sessionIdReturned: body.session_id,
         roomName: body.name,
@@ -164,8 +185,8 @@ export class VoiceSessionService {
         error: body.error,
       });
 
-      if (!resp.ok || !body.url || !body.token) {
-        throw new Error(body.error || `Voice token request failed (${resp.status})`);
+      if (!body.url || !body.token) {
+        throw new Error(body.error || 'Voice token response was incomplete.');
       }
 
       if (body.session_id && body.session_id !== args.sessionId) {
