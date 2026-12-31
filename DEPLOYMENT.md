@@ -55,7 +55,7 @@ Service. It does not create provider resources or deploy code.
    - Root directory: `video-uploader-app`
    - Build command: `pnpm run build:pages`
    - Build output directory: `dist/video-uploader-app/browser`
-   - `NODE_VERSION`: `24.14.0`
+   - `NODE_VERSION`: `24.15.0`
    - `PNPM_VERSION`: `11.10.0`
    - `VODLY_API_BASE_URL`: `https://<service>.onrender.com/api`
 3. Set `VODLY_API_BASE_URL` for both Production and Preview build environments.
